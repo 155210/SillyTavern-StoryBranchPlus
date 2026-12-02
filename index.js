@@ -30,6 +30,7 @@ import { installRecentStories } from "./modules/RecentStories.js?v=0.2.0";
 import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.0";
 import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.0";
 import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.0";
+import { connectTableV2 } from "./modules/TableV2Adapter.js?v=0.2.0";
 import { shiftText, lastHeaderDate, dayNumber } from "./modules/DateShift.js?v=0.2.0";
 import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.0";
 import * as tavernCore from "../../../../script.js";
@@ -81,6 +82,7 @@ let adapterRecoveryKey = null;
 let adapterRecoveryOwner = null;
 let adapterPreparingOwner = null;
 let memoryEnhancementDispose = null;
+let tableV2Dispose = null;
 let memoryEnhancementAttempt = null;
 let pendingModeAction = null;
 let nativePreview = null;
@@ -178,6 +180,7 @@ function extensionFolderFromUrl(moduleUrl = import.meta.url) {
 async function connectMemoryEnhancement() {
   const api = publicApi, marker = globalThis.stMemoryEnhancement;
   if (!api || !extensionEnabled) return;
+  if (!tableV2Dispose) tableV2Dispose = connectTableV2(api, { warn: error => console.warn("[StoryBranchPlus] 表格2 adapter", error) });
   if (storyMode(context()) === "single") {
     memoryEnhancementDispose?.();
     memoryEnhancementDispose = null;
@@ -625,6 +628,8 @@ function removePublicApi() {
   singleMemoryCompatibility.clear();
   memoryEnhancementDispose?.();
   memoryEnhancementDispose = null;
+  tableV2Dispose?.();
+  tableV2Dispose = null;
   memoryEnhancementAttempt = null;
   adapterPreparingOwner = null;
   invalidateMemoryTasks();
