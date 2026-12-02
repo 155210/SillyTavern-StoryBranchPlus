@@ -28,7 +28,7 @@ test("unrecorded, changed text and broken snapshots never masquerade as restored
   assert.throws(() => captureReplyMemory(m, ["mes"]), /只能/);
   assert.throws(() => captureReplyMemory({ mes: "user", is_user: true }, ["Memory"]), /AI/);
   m.mes = "A";
-  m.extra.story_branch_tree_swipe_message_fields.Memory.present = "yes";
+  m.extra.story_branch_plus_swipe_message_fields.Memory.present = "yes";
   assert.throws(() => readReplyMemory(m, ["Memory"]), /损坏/);
 });
 

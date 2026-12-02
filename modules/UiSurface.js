@@ -22,7 +22,7 @@ export function dismissOnBackdrop(overlay, dismiss) {
 // from the document root, where SillyTavern stores its theme and font settings.
 export function createUiSurface(stylesheetUrl, doc = document) {
   const host = doc.createElement("div");
-  host.id = "story-branch-tree-ui-host";
+  host.id = "story-branch-plus-ui-host";
   const layout = {
     all: "initial", display: "none", position: "fixed", inset: "0",
     width: "100%", height: "100%", "max-width": "none", "max-height": "none",
@@ -50,7 +50,7 @@ export function createUiSurface(stylesheetUrl, doc = document) {
     else resolveReady();
   }
   const loaded = () => finish();
-  const failed = () => finish(Error("剧情分支树界面样式加载失败。"));
+  const failed = () => finish(Error("剧情分支树Plus界面样式加载失败。"));
   link.addEventListener("load", loaded);
   link.addEventListener("error", failed);
   root.append(link);
@@ -84,7 +84,7 @@ export function createUiSurface(stylesheetUrl, doc = document) {
     if (focused && returnFocus?.isConnected) returnFocus.focus();
     returnFocus = null;
     disposed = true;
-    finish(Error("剧情分支树界面加载已取消。"));
+    finish(Error("剧情分支树Plus界面加载已取消。"));
   }
   return { host, root, ready, sync, dispose };
 }

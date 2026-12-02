@@ -1,5 +1,5 @@
 const VISIBILITY_FIELDS = ["is_hidden", "is_system"];
-const idOf = message => message?.extra?.story_branch_tree_message_id;
+const idOf = message => message?.extra?.story_branch_plus_message_id;
 const owns = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
 // Compare JSON-shaped schema definitions before interning. Exotic values do not

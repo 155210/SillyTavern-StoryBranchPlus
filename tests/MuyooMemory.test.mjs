@@ -55,12 +55,12 @@ test("future import bodies are not read and unsafe native cache IDs are rejected
 
 test("reply snapshots preserve other providers and other replies", () => {
   const message = { mes: "reply3", swipe_id: 2, swipes: ["reply1", "reply2", "reply3"], hash_sheets: { sheet: [["past"]] },
-    extra: { story_branch_tree_swipe_message_fields: { OtherMemory: { present: true, value: 7 } } },
-    swipe_info: [{ extra: { story_branch_tree_swipe_message_fields: { hash_sheets: { present: true, value: "reply1" } } } }] };
+    extra: { story_branch_plus_swipe_message_fields: { OtherMemory: { present: true, value: 7 } } },
+    swipe_info: [{ extra: { story_branch_plus_swipe_message_fields: { hash_sheets: { present: true, value: "reply1" } } } }] };
   captureMuyooReplies([message]);
-  assert.equal(message.swipe_info[0].extra.story_branch_tree_swipe_message_fields.hash_sheets.value, "reply1");
-  assert.equal(message.extra.story_branch_tree_swipe_message_fields.OtherMemory.value, 7);
-  assert.equal(message.swipe_info[2].extra.story_branch_tree_swipe_message_fields.two_step_links.present, false);
+  assert.equal(message.swipe_info[0].extra.story_branch_plus_swipe_message_fields.hash_sheets.value, "reply1");
+  assert.equal(message.extra.story_branch_plus_swipe_message_fields.OtherMemory.value, 7);
+  assert.equal(message.swipe_info[2].extra.story_branch_plus_swipe_message_fields.two_step_links.present, false);
 });
 
 test("discarded future fill references do not mark a fork as already summarized", () => {
@@ -74,7 +74,7 @@ function setup({ refresh = async () => {}, branches = true, delayImport = async 
   const ctx = { characterId: 0, groupId: null, extensionSettings: {}, chat: [{ mes: "first", is_user: false }, { mes: "ask", is_user: true },
     { mes: "last", is_user: false }], chatMetadata: { sheets: sheets() },
     eventTypes: { CHARACTER_MESSAGE_RENDERED: "rendered" }, eventSource: { events: { rendered: [] } } };
-  if (branches) ctx.chatMetadata.story_branch_tree = { branches: { root: {}, child: {} } };
+  if (branches) ctx.chatMetadata.story_branch_plus = { branches: { root: {}, child: {} } };
   let adapter;
   let complete;
   let refreshes = 0;
@@ -226,7 +226,7 @@ test("unbranched chats retain native data without reply snapshots or adapter reg
   assert.equal(JSON.stringify({ chat: env.ctx.chat, metadata: env.ctx.chatMetadata }), before);
   await env.bridge.ensure({ forBranch: true });
   assert.ok(env.adapter);
-  assert.ok(env.ctx.chat[2].extra.story_branch_tree_swipe_message_fields);
+  assert.ok(env.ctx.chat[2].extra.story_branch_plus_swipe_message_fields);
   env.bridge.releaseIfUnused();
   assert.deepEqual(env.callbacks, ["unregistered"]);
   env.bridge.clear();
@@ -234,7 +234,7 @@ test("unbranched chats retain native data without reply snapshots or adapter reg
 
 test("root-only chats also skip automatic snapshots until a confirmed branch action", async () => {
   const env = setup({ branches: false });
-  env.ctx.chatMetadata.story_branch_tree = { branches: { root: {} } };
+  env.ctx.chatMetadata.story_branch_plus = { branches: { root: {} } };
   await env.bridge.ensure();
   await env.manager.USER.saveChat();
   assert.equal(env.adapter, undefined);

@@ -21,14 +21,18 @@ import {
   resolveStoryBranch,
   syncActiveStoryBranch,
   validateStoryTree as validateSingleStoryTree,
-} from "./modules/StoryTree.js?v=0.1.75";
-import { captureMemoryState } from "./modules/MemoryState.js?v=0.1.75";
-import { installMemoryEnhancementBridge } from "./modules/MemoryEnhancementBridge.js?v=0.1.75";
-import { createMuyooMemoryCompatibility, muyooSheetsAtMessages } from "./modules/MuyooMemory.js?v=0.1.75";
-import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from "./modules/NativeStory.js?v=0.1.77";
-import { installRecentStories } from "./modules/RecentStories.js?v=0.1.81";
-import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.1.77";
-import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.1.85";
+} from "./modules/StoryTree.js?v=0.2.0";
+import { captureMemoryState } from "./modules/MemoryState.js?v=0.2.0";
+import { installMemoryEnhancementBridge } from "./modules/MemoryEnhancementBridge.js?v=0.2.0";
+import { createMuyooMemoryCompatibility, muyooSheetsAtMessages } from "./modules/MuyooMemory.js?v=0.2.0";
+import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from "./modules/NativeStory.js?v=0.2.0";
+import { installRecentStories } from "./modules/RecentStories.js?v=0.2.0";
+import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.0";
+import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.0";
+import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.0";
+import { connectTableV2 } from "./modules/TableV2Adapter.js?v=0.2.0";
+import { shiftText, lastHeaderDate, dayNumber } from "./modules/DateShift.js?v=0.2.0";
+import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.0";
 import * as tavernCore from "../../../../script.js";
 import { shouldSendOnEnter } from "../../../RossAscends-mods.js";
 
@@ -45,11 +49,11 @@ const STORY_LIBRARY_HELP = [
   "导入与导出：导出故事保存全部路线及布局，使用“导入故事”恢复；“导出当前路线”得到可独立导入酒馆的普通聊天。",
   "整理旧分支时，各聊天文件与记忆仍分别保留，不会补回过去未保存的记忆；来源聊天已删除时，也不能恢复已删正文。",
 ].join("\n\n");
-const BRANCH_CHANGED_EVENT = "story-branch-tree:changed";
-const PUBLIC_API_KEY = "SillyTavernStoryBranchTree";
-const API_READY_EVENT = "story-branch-tree:ready";
+const BRANCH_CHANGED_EVENT = "story-branch-plus:changed";
+const PUBLIC_API_KEY = "SillyTavernStoryBranchPlus";
+const API_READY_EVENT = "story-branch-plus:ready";
 const CHAT_READ_ONLY_ACTIONS = new Set(["close-tree", "back-to-tree", "story-library", "story-help", "library-original", "retry-chat",
-  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "zoom-reset", "toggle-view", "legacy-cancel"]);
+  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "toggle-history-arrows", "zoom-in", "zoom-out", "toggle-hidden", "zoom-reset", "toggle-view", "legacy-cancel"]);
 const routeAdapters = new Map();
 const memoryTasks = new Set();
 let memoryTaskEpoch = 0;
@@ -78,6 +82,7 @@ let adapterRecoveryKey = null;
 let adapterRecoveryOwner = null;
 let adapterPreparingOwner = null;
 let memoryEnhancementDispose = null;
+let tableV2Dispose = null;
 let memoryEnhancementAttempt = null;
 let pendingModeAction = null;
 let nativePreview = null;
@@ -112,6 +117,32 @@ const nativeStorage = new NativeStoryStorage(context, {
   complete: completeNativeChange,
   aborted: abortNativeChange,
 });
+const swipePreview = createSwipePreview({
+  getContext: context,
+  selectSwipe: (message, index) => host.selectSwipe(message, index),
+  isBusy: () => state.busy || isGenerating(),
+  toast,
+  storyKind: () => { try { return storyMode(context()); } catch { return "single"; } },
+  routesForSwipe: (index, swipeId) => {
+    try {
+      if (storyMode(context()) !== "native") return [];
+      const current = nativeStorage.metadata()?.route?.id;
+      return nativeStorage.replyRoutes(index, swipeId).filter(entry => entry.route.id !== current).map(entry => entry.route.title);
+    } catch { return []; }
+  },
+  branchFromSwipe: async (index, swipeId) => {
+    const ctx = context();
+    if (storyMode(ctx)) return forkFromSwipe(index, swipeId);
+    if (!isSoloChat(ctx)) throw Error("只支持单人角色聊天。");
+    if (host.legacy()) throw Error("当前酒馆版本不能从指定回复开分支，请更新酒馆。");
+    const name = await (await import("../../../bookmarks.js")).createBranch(index, { swipeId });
+    if (!name) throw Error("酒馆未返回新分支名称。");
+    await context().openCharacterChat(name);
+    toast("success", `已从 #${index} 楼回复 ${swipeId + 1} 创建分支「${name}」。`);
+  },
+  afterChange: () => { try { if (storyMode(context()) === "native") nativeStorage.syncCurrent(); } catch {} refreshUi(); },
+  loadRegex: async () => { try { return await import("../../regex/engine.js"); } catch { return null; } },
+});
 const view = { x: 48, y: 48, scale: 1, needsFit: true, dragging: false, pointerId: null, startX: 0, startY: 0, originX: 0, originY: 0 };
 
 function context() {
@@ -142,13 +173,14 @@ function requireChatReady(ctx = context()) {
 
 function extensionFolderFromUrl(moduleUrl = import.meta.url) {
   const folder = new URL(moduleUrl).pathname.match(/\/scripts\/extensions\/(.+)\/[^/]+$/)?.[1];
-  if (!folder) throw Error("无法识别剧情分支树的安装目录，请检查扩展安装。");
+  if (!folder) throw Error("无法识别剧情分支树Plus的安装目录，请检查扩展安装。");
   return decodeURIComponent(folder);
 }
 
 async function connectMemoryEnhancement() {
   const api = publicApi, marker = globalThis.stMemoryEnhancement;
   if (!api || !extensionEnabled) return;
+  if (!tableV2Dispose) tableV2Dispose = connectTableV2(api, { warn: error => console.warn("[StoryBranchPlus] 表格2 adapter", error) });
   if (storyMode(context()) === "single") {
     memoryEnhancementDispose?.();
     memoryEnhancementDispose = null;
@@ -172,7 +204,7 @@ async function connectMemoryEnhancement() {
     if (publicApi !== api || !extensionEnabled) return;
     memoryEnhancementDispose = installMemoryEnhancementBridge({ api, getContext: context, getStorageMode: () => storyMode(context()),
       ...manager, updateSheetsView: plugin.updateSheetsView, warn: message => toast("warning", message) });
-  } catch (error) { console.error("[StoryBranchTree] Memory enhancement bridge failed", error); toast("warning", "记忆增强桥接未能启用，请检查插件安装位置和版本。"); }
+  } catch (error) { console.error("[StoryBranchPlus] Memory enhancement bridge failed", error); toast("warning", "记忆增强桥接未能启用，请检查插件安装位置和版本。"); }
 }
 
 function isSoloChat(ctx = context()) {
@@ -188,13 +220,13 @@ async function ensureSingleMemory({ captureReplies = false } = {}) {
 function toast(level, message) {
   // Page toasts sit below a showing popover. Reuse our visible status region
   // so errors inside the tree still have an immediately visible explanation.
-  const panel = uiSurface?.root.getElementById("story-branch-tree");
+  const panel = uiSurface?.root.getElementById("story-branch-plus");
   if (panel && !panel.hidden) {
     const status = panel.querySelector('[data-role="status"]');
     status.textContent = message;
     status.title = message;
   }
-  globalThis.toastr?.[level]?.(message, "剧情分支树");
+  globalThis.toastr?.[level]?.(message, "剧情分支树Plus");
 }
 
 function graphFrom(ctx) {
@@ -204,6 +236,43 @@ function graphFrom(ctx) {
     return nativeStorage.view(ctx);
   }
   return ctx?.chatMetadata?.[TREE_METADATA_KEY] ?? null;
+}
+
+let showHiddenRoutes = false;
+
+function hiddenKey(tree, ctx = context()) {
+  return tree?.storageMode === "native" ? `story:${nativeStorage.metadata()?.storyId ?? ""}` : `chat:${ctx?.chatId ?? ""}`;
+}
+
+function hiddenRoutes(tree, ctx = context()) {
+  const list = ctx?.extensionSettings?.storyBranchPlusHidden?.[hiddenKey(tree, ctx)];
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+function setRouteHidden(tree, branchId, hidden) {
+  const ctx = context();
+  if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
+  const all = ctx.extensionSettings.storyBranchPlusHidden ??= {};
+  const set = hiddenRoutes(tree, ctx);
+  if (hidden) set.add(branchId); else set.delete(branchId);
+  if (set.size) all[hiddenKey(tree, ctx)] = [...set]; else delete all[hiddenKey(tree, ctx)];
+  ctx.saveSettingsDebounced?.();
+}
+
+/** Drops hidden routes with their descendants; never the active path. */
+function visibleRows(rows, tree, hidden) {
+  const path = new Set();
+  for (let branch = tree.branches[tree.activeBranchId]; branch; branch = tree.branches[branch.parentBranchId]) path.add(branch.id);
+  const gone = new Set();
+  for (const row of rows) {
+    if (!path.has(row.id) && (hidden.has(row.id) || gone.has(row.parentBranchId))) gone.add(row.id);
+  }
+  return { rows: rows.filter(row => !gone.has(row.id)), path, hiddenCount: gone.size };
+}
+
+function routeFloorCount(tree, branch) {
+  if (tree.storageMode === "native") return Math.max(0, (branch.endFloor ?? 0) - (branch.parentBranchId ? branch.forkFloor ?? 0 : 0));
+  return branch.messageIds?.length ?? 0;
 }
 
 function getStoryBranchRows(tree) {
@@ -276,7 +345,7 @@ async function abortNativeChange(change, opened) {
   if (nativeChangeOwner && (ctx.chat !== nativeChangeOwner.chat || ctx.chatId !== nativeChangeOwner.chatId || ctx.characterId !== nativeChangeOwner.characterId)) { nativePrepared = []; return; }
   for (const adapter of nativePrepared.reverse()) {
     try { await adapter.onSwitchAborted?.(getActiveRouteInfo()); }
-    catch (error) { console.error("[StoryBranchTree] Native switch recovery failed", error); }
+    catch (error) { console.error("[StoryBranchPlus] Native switch recovery failed", error); }
   }
   nativePrepared = [];
 }
@@ -391,7 +460,7 @@ function beginMemoryTask(adapterId, options = {}) {
   let scope = { chat: ctx.chat, characterId: ctx.characterId, key, epoch: memoryTaskEpoch,
     count: ctx.chat.length, memoryRevision: adapter.memoryRevision, sources: (scoped ? ctx.chat.slice(read.from, read.to) : []).map((message, offset) => ({
       index: read.from + offset, messageId: getStoryMessageId(message),
-      variantId: message.extra?.story_branch_tree_variant_id ?? null,
+      variantId: message.extra?.story_branch_plus_variant_id ?? null,
       swipeId: message.swipe_id ?? 0, text: message.mes,
     })) };
   const entry = { adapterId, cancel() { controller.abort(); scope = null; memoryTasks.delete(entry); },
@@ -406,7 +475,7 @@ function beginMemoryTask(adapterId, options = {}) {
       && scope.sources.every(source => {
         const message = current.chat[source.index];
         return message && getStoryMessageId(message) === source.messageId
-          && (message.extra?.story_branch_tree_variant_id ?? null) === source.variantId
+          && (message.extra?.story_branch_plus_variant_id ?? null) === source.variantId
           && (message.swipe_id ?? 0) === source.swipeId && message.mes === source.text;
       });
   };
@@ -445,7 +514,7 @@ function notifyMemoryChanged(adapterId, options = {}) {
 
 function installPublicApi() {
   if (globalThis[PUBLIC_API_KEY] && globalThis[PUBLIC_API_KEY] !== publicApi) {
-    console.warn(`[StoryBranchTree] ${PUBLIC_API_KEY} is already defined; compatibility API was not installed.`);
+    console.warn(`[StoryBranchPlus] ${PUBLIC_API_KEY} is already defined; compatibility API was not installed.`);
     return;
   }
   const api = Object.freeze({
@@ -548,7 +617,7 @@ function initializeRegisteredAdapterStates(tree, entries = routeAdapters.values(
   for (const entry of entries) {
     for (const branchId of Object.keys(tree.branches)) {
       if (branchId !== tree.activeBranchId && !tree.branches[branchId].adapterStates?.[entry.id]) {
-        const messages = readStoryBranchMessages(tree, branchId, { fields: ["extra.story_branch_tree_message_id", ...entry.messageFields] });
+        const messages = readStoryBranchMessages(tree, branchId, { fields: ["extra.story_branch_plus_message_id", ...entry.messageFields] });
         captureStoryBranchAdapterState(tree, branchId, messages, entry.id, entry.messageFields, { copy: value => value });
       }
     }
@@ -559,6 +628,8 @@ function removePublicApi() {
   singleMemoryCompatibility.clear();
   memoryEnhancementDispose?.();
   memoryEnhancementDispose = null;
+  tableV2Dispose?.();
+  tableV2Dispose = null;
   memoryEnhancementAttempt = null;
   adapterPreparingOwner = null;
   invalidateMemoryTasks();
@@ -642,7 +713,7 @@ function restoreActiveChatVariables(ctx, tree, messages) {
 }
 
 function replyVersionId(message, index) {
-  return message?.swipe_info?.[index]?.extra?.story_branch_tree_variant_id ?? null;
+  return message?.swipe_info?.[index]?.extra?.story_branch_plus_variant_id ?? null;
 }
 
 function replySelectionKey(messageId, versionId, index) {
@@ -652,7 +723,7 @@ function replySelectionKey(messageId, versionId, index) {
 function sourceMessageIdForBranch(tree, branch) {
   if (branch.sourceMessageId) return branch.sourceMessageId;
   if (!Number.isInteger(branch.sourceSwipeIndex) || !branch.parentBranchId) return null;
-  const parent = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_tree_message_id"] });
+  const parent = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_plus_message_id"] });
   const anchorIndex = parent.findIndex((message) => getStoryMessageId(message) === branch.forkMessageId);
   return getStoryMessageId(parent[anchorIndex + 1]) ?? null;
 }
@@ -672,7 +743,7 @@ function historicalReplySource(tree, floorIndex) {
     const source = readRouteFloor(tree, alias.parentBranchId, floorIndex);
     if (getStoryMessageId(source) !== sourceId) return null;
     const versionIndex = alias.sourceVariantId
-      ? source.swipe_info?.findIndex((info) => info?.extra?.story_branch_tree_variant_id === alias.sourceVariantId) : -1;
+      ? source.swipe_info?.findIndex((info) => info?.extra?.story_branch_plus_variant_id === alias.sourceVariantId) : -1;
     return { source, sourceId, ownerId: alias.parentBranchId,
       currentIndex: versionIndex >= 0 ? versionIndex : alias.sourceSwipeIndex };
   }
@@ -706,7 +777,7 @@ function routeUsesReply(tree, branchId, sourceId, floorIndex, versionId, version
 function branchMessageIndex(tree, branch) {
   if (tree.storageMode === "native") return branch.legacyForkUnknown ? null : branch.forkFloor - 1;
   if (!branch.parentBranchId) return null;
-  const parent = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_tree_message_id"] });
+  const parent = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_plus_message_id"] });
   return parent.findIndex((message) => getStoryMessageId(message) === branch.forkMessageId);
 }
 
@@ -859,12 +930,12 @@ function edgeMarkup(groups, routePositions, hubPositions, endPositions, cardHeig
       const hubX = hub.x + hub.width / 2;
       const hubTop = hub.y;
       const bend = Math.max(22, Math.min(72, (hubTop - previousY) * 0.4));
-      paths.push(`<path class="story-branch-tree__edge story-branch-tree__edge--spine" d="M ${spineX} ${previousY} C ${spineX} ${previousY + bend}, ${hubX} ${hubTop - bend}, ${hubX} ${hubTop}" />`);
+      paths.push(`<path class="story-branch-plus__edge story-branch-plus__edge--spine" d="M ${spineX} ${previousY} C ${spineX} ${previousY + bend}, ${hubX} ${hubTop - bend}, ${hubX} ${hubTop}" />`);
       previousY = hub.y + hubHeight;
       spineX = hubX;
     }
     const end = endPositions.get(branchId);
-    if (end) paths.push(`<path class="story-branch-tree__edge story-branch-tree__edge--spine" d="M ${spineX} ${previousY} C ${spineX} ${previousY + 36}, ${end.x + end.width / 2} ${end.y - 36}, ${end.x + end.width / 2} ${end.y}" />`);
+    if (end) paths.push(`<path class="story-branch-plus__edge story-branch-plus__edge--spine" d="M ${spineX} ${previousY} C ${spineX} ${previousY + 36}, ${end.x + end.width / 2} ${end.y - 36}, ${end.x + end.width / 2} ${end.y}" />`);
   }
   for (const group of groups) {
     const hub = hubPositions.get(group.id);
@@ -878,7 +949,7 @@ function edgeMarkup(groups, routePositions, hubPositions, endPositions, cardHeig
       const splitY = hub.y + hubHeight / 2;
       const direction = Math.sign(childX - hubX) || 1;
       const reach = Math.max(38, Math.abs(childX - hubX) * 0.48);
-      paths.push(`<path class="story-branch-tree__edge story-branch-tree__edge--branch${branch.kind === "swipe" ? " story-branch-tree__edge--swipe" : ""}" d="M ${hubX} ${splitY} C ${hubX + direction * reach} ${splitY}, ${childX - direction * reach} ${childY}, ${childX} ${childY}" />`);
+      paths.push(`<path class="story-branch-plus__edge story-branch-plus__edge--branch${branch.kind === "swipe" ? " story-branch-plus__edge--swipe" : ""}" d="M ${hubX} ${splitY} C ${hubX + direction * reach} ${splitY}, ${childX - direction * reach} ${childY}, ${childX} ${childY}" />`);
     }
   }
   for (const [branchId, end] of endPositions) {
@@ -886,13 +957,13 @@ function edgeMarkup(groups, routePositions, hubPositions, endPositions, cardHeig
     const card = routePositions.get(branchId);
     if (!card) continue;
     const x = card.x + card.width / 2;
-    paths.push(`<path class="story-branch-tree__edge story-branch-tree__edge--spine" d="M ${x} ${card.y + cardHeight} V ${end.y}" />`);
+    paths.push(`<path class="story-branch-plus__edge story-branch-plus__edge--spine" d="M ${x} ${card.y + cardHeight} V ${end.y}" />`);
   }
   return paths.join("");
 }
 
 function positionRouteEnds(layout) {
-  const endElements = new Map([...layout.world.querySelectorAll(".story-branch-tree__ending")].map((node) => [node.dataset.branchId, node]));
+  const endElements = new Map([...layout.world.querySelectorAll(".story-branch-plus__ending")].map((node) => [node.dataset.branchId, node]));
   const occupied = [
     ...Array.from(layout.positions.values(), ({ x, y, width }) => ({ x, y, width, height: layout.cardHeight })),
     ...Array.from(layout.hubPositions.values(), ({ x, y, width }) => ({ x, y, width, height: layout.hubHeight })),
@@ -946,7 +1017,7 @@ function updateLayoutBounds(layout) {
   layout.maxY = bottom;
   layout.world.style.width = `${right}px`;
   layout.world.style.height = `${bottom}px`;
-  const svg = layout.world.querySelector(".story-branch-tree__edges");
+  const svg = layout.world.querySelector(".story-branch-plus__edges");
   svg.setAttribute("width", String(right));
   svg.setAttribute("height", String(bottom));
   svg.innerHTML = edgeMarkup(layout.groups, layout.positions, layout.hubPositions, layout.endPositions, layout.cardHeight, layout.hubHeight);
@@ -956,7 +1027,7 @@ function messageContent(message) {
   const source = typeof message === "string" ? message : message?.mes;
   if (typeof source !== "string" || !source.trim()) return "";
   const parsed = new DOMParser().parseFromString(source, "text/html");
-  parsed.querySelectorAll("status_bottom, tableedit, script, style").forEach((element) => element.remove());
+  parsed.querySelectorAll("status_bottom, tableedit, tablethink, thinking, think, plotline, script, style").forEach((element) => element.remove());
   return (parsed.body.textContent ?? source)
     .replace(/^(?:\s*【[^】]{1,60}】)+/u, "")
     .replace(/\[忽视此条变化[^\]]*\]/gu, "")
@@ -967,7 +1038,8 @@ function messageContent(message) {
 }
 
 function messageExcerpt(message, limit = 150) {
-  const text = messageContent(message).replace(/\s+/gu, " ").trim();
+  const source = typeof message === "string" ? message : message?.mes;
+  const text = (plotlineSummary(source) || messageContent(message)).replace(/\s+/gu, " ").trim();
   const characters = Array.from(text);
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : text;
 }
@@ -1054,7 +1126,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
       if (!branch || !leaf) continue;
       if (!branch.parentBranchId) {
         const start = routeStarts.get(branchId);
-        lanes.push(`<g class="story-branch-tree__compact-terminal"><circle cx="${start.x}" cy="${start.y}" r="26" /><text x="${start.x}" y="${start.y}">${branch.legacyParentUnavailable ? "来源缺失" : "起点"}</text></g>`);
+        lanes.push(`<g class="story-branch-plus__compact-terminal"><circle cx="${start.x}" cy="${start.y}" r="26" /><text x="${start.x}" y="${start.y}">${branch.legacyParentUnavailable ? "来源缺失" : "起点"}</text></g>`);
       }
       const spineNodes = laneGroups.map((group) => points.get(group.id));
       if (!branch.parentBranchId) spineNodes.unshift({ x: routeStarts.get(branchId).x - pointSize / 2, y: routeStarts.get(branchId).y - pointSize / 2 });
@@ -1066,12 +1138,12 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
         const x2 = to.x + pointSize / 2;
         const y1 = from.y + pointSize / 2;
         const y2 = to.y + pointSize / 2;
-        lanes.push(`<path class="story-branch-tree__compact-lane" d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" />`);
+        lanes.push(`<path class="story-branch-plus__compact-lane" d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" />`);
         if (!branch.parentBranchId && index === Math.min(2, spineNodes.length - 1)) {
           const labelX = (x1 + x2) / 2 + 12;
           const labelY = (y1 + y2) / 2 - 12;
           const rootLabel = roots.length > 1 ? `路线 ${branch.branchNumber}` : "主线";
-          lanes.push(`<g class="story-branch-tree__compact-label-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-current="${branchId === tree.activeBranchId}" aria-label="切换到${escapeAttribute(rootLabel)}"><rect class="story-branch-tree__compact-label-bg" x="${labelX}" y="${labelY}" width="70" height="24" rx="8" /><text class="story-branch-tree__compact-label" data-text-width="52" x="${labelX + 35}" y="${labelY + 12}">${escapeHtml(rootLabel)}</text><title>点击切换到${escapeHtml(rootLabel)}</title></g>`);
+          lanes.push(`<g class="story-branch-plus__compact-label-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-current="${branchId === tree.activeBranchId}" aria-label="切换到${escapeAttribute(rootLabel)}"><rect class="story-branch-plus__compact-label-bg" x="${labelX}" y="${labelY}" width="70" height="24" rx="8" /><text class="story-branch-plus__compact-label" data-text-width="52" x="${labelX + 35}" y="${labelY + 12}">${escapeHtml(rootLabel)}</text><title>点击切换到${escapeHtml(rootLabel)}</title></g>`);
         }
       }
       const tail = branchEnds.get(branchId);
@@ -1083,7 +1155,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
       const centerX = leaf.x + pointSize / 2;
       const tailWidth = 220;
       const textX = centerX - tailWidth / 2 + 13;
-      lanes.push(`<g class="story-branch-tree__compact-tail" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="70" rx="11" /><text x="${textX}" y="${leaf.y + 54}"><tspan class="story-branch-tree__compact-tail-floor" data-text-width="194">终点 · 第 ${tail?.floor ?? "—"} 楼</tspan><tspan class="story-branch-tree__compact-tail-summary" data-text-width="194" x="${textX}" dy="18">${escapeHtml(line1)}</tspan><tspan class="story-branch-tree__compact-tail-summary" data-text-width="194" x="${textX}" dy="16">${escapeHtml(line2)}</tspan></text><title>点击查看末楼内容，触屏长按拖动</title></g>`);
+      lanes.push(`<g class="story-branch-plus__compact-tail" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="70" rx="11" /><text x="${textX}" y="${leaf.y + 54}"><tspan class="story-branch-plus__compact-tail-floor" data-text-width="194">终点 · 第 ${tail?.floor ?? "—"} 楼</tspan><tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="18">${escapeHtml(line1)}</tspan><tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="16">${escapeHtml(line2)}</tspan></text><title>点击查看末楼内容，触屏长按拖动</title></g>`);
     }
     return lanes.join("");
   };
@@ -1110,10 +1182,10 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
     const targetAttributes = route.to
       ? `data-target-fork-id="${escapeAttribute(route.to)}"`
       : `data-leaf-branch-id="${escapeAttribute(route.leafBranchId)}"`;
-    return `<g class="story-branch-tree__compact-route" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" ${targetAttributes}>
-      <path class="story-branch-tree__edge story-branch-tree__compact-edge" d="${path}" />
-      <path class="story-branch-tree__compact-hit-area" d="${path}" vector-effect="non-scaling-stroke" />
-      <g class="story-branch-tree__compact-label-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" role="button" tabindex="0" aria-current="${branch.id === tree.activeBranchId}" aria-label="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(fullName)}"><rect class="story-branch-tree__compact-label-bg" x="${labelX}" y="${labelY}" width="${labelWidth}" height="24" rx="8" /><text class="story-branch-tree__compact-label" data-text-width="${labelWidth - 18}" x="${labelCenterX}" y="${labelY + 12}">${escapeHtml(label)}</text></g>
+    return `<g class="story-branch-plus__compact-route" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" ${targetAttributes}>
+      <path class="story-branch-plus__edge story-branch-plus__compact-edge" d="${path}" />
+      <path class="story-branch-plus__compact-hit-area" d="${path}" vector-effect="non-scaling-stroke" />
+      <g class="story-branch-plus__compact-label-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" role="button" tabindex="0" aria-current="${branch.id === tree.activeBranchId}" aria-label="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(fullName)}"><rect class="story-branch-plus__compact-label-bg" x="${labelX}" y="${labelY}" width="${labelWidth}" height="24" rx="8" /><text class="story-branch-plus__compact-label" data-text-width="${labelWidth - 18}" x="${labelCenterX}" y="${labelY + 12}">${escapeHtml(label)}</text></g>
       <title>${escapeHtml(`${fullName}；点击路线名可切换，点击线条查看详情，触屏长按线条拖动`)}</title>
     </g>`;
   }).join("");
@@ -1129,14 +1201,14 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
     const branchId = group.children[0]?.id;
     const disabled = state.busy || isGenerating();
     const glyph = group.kind === "swipe"
-      ? `<span class="story-branch-tree__reply-glyph" aria-hidden="true"><strong>${floor}</strong><small>${escapeHtml(replyLabel)}</small></span>`
+      ? `<span class="story-branch-plus__reply-glyph" aria-hidden="true"><strong>${floor}</strong><small>${escapeHtml(replyLabel)}</small></span>`
       : `<svg viewBox="0 0 48 48" aria-hidden="true"><text x="24" y="24">${floor}</text></svg>`;
-    return `<div class="story-branch-tree__compact-point" data-fork-id="${escapeAttribute(group.id)}" data-kind="${group.kind}" style="left:${position.x}px;top:${position.y}px"><button class="story-branch-tree__fork-point" data-action="edit-node-note" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="查看和编辑第 ${floor} 楼${group.kind === "swipe" ? "重说回复组" : "分叉点"}：${escapeAttribute(name)}" title="${escapeAttribute(`${name}；点击查看摘要和备注，长按拖动`)}">${glyph}</button></div>`;
+    return `<div class="story-branch-plus__compact-point" data-fork-id="${escapeAttribute(group.id)}" data-kind="${group.kind}" style="left:${position.x}px;top:${position.y}px"><button class="story-branch-plus__fork-point" data-action="edit-node-note" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="查看和编辑第 ${floor} 楼${group.kind === "swipe" ? "重说回复组" : "分叉点"}：${escapeAttribute(name)}" title="${escapeAttribute(`${name}；点击查看摘要和备注，长按拖动`)}">${glyph}</button></div>`;
   }).join("");
   world.style.width = `${maxX}px`;
   world.style.height = `${maxY}px`;
-  world.innerHTML = `<svg class="story-branch-tree__edges is-compact" width="${maxX}" height="${maxY}" aria-label="剧情路线和终点">${rebuildEdges()}</svg>${hubs}`;
-  const svg = world.querySelector(".story-branch-tree__edges");
+  world.innerHTML = `<svg class="story-branch-plus__edges is-compact" width="${maxX}" height="${maxY}" aria-label="剧情路线和终点">${rebuildEdges()}</svg>${hubs}`;
+  const svg = world.querySelector(".story-branch-plus__edges");
   fitCompactText(svg, textWidths);
   renderedLayout = { compact: true, branches, groups, hubPositions: points, positions: new Map(), leaves, routes, world, narrow, compactPointSize: pointSize, minX, minY, maxX, maxY, canvasWidth: canvas.clientWidth, canvasHeight: canvas.clientHeight, updateCompactEdges: () => {
     const nodes = [...points.values(), ...leaves.values()];
@@ -1157,7 +1229,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
 }
 
 function renderTree() {
-  const root = uiDocument().getElementById("story-branch-tree");
+  const root = uiDocument().getElementById("story-branch-plus");
   if (!root) return;
   const ctx = context();
   const focusButton = root.querySelector('[data-action="focus-current"]');
@@ -1169,7 +1241,7 @@ function renderTree() {
   root.classList.remove("has-chat-issue");
   const picker = root.querySelector('[data-role="mode-picker"]');
   const retry = root.querySelector('[data-action="retry-chat"]');
-  const original = root.querySelector('.story-branch-tree__toolbar [data-action="library-original"]');
+  const original = root.querySelector('.story-branch-plus__toolbar [data-action="library-original"]');
   if (retry) retry.hidden = true;
   if (original) original.hidden = true;
   if (picker) picker.hidden = true;
@@ -1194,7 +1266,15 @@ function renderTree() {
       empty.textContent = status.textContent;
       return;
     }
-    const branches = getStoryBranchRows(tree);
+    const allBranches = getStoryBranchRows(tree);
+    const hidden = hiddenRoutes(tree, ctx);
+    const { rows: branches, path: activePath, hiddenCount } = showHiddenRoutes ? { rows: allBranches, path: visibleRows(allBranches, tree, new Set()).path, hiddenCount: 0 } : visibleRows(allBranches, tree, hidden);
+    const hiddenToggle = root.querySelector('[data-action="toggle-hidden"]');
+    if (hiddenToggle) {
+      hiddenToggle.hidden = !hidden.size;
+      hiddenToggle.setAttribute("aria-pressed", String(showHiddenRoutes));
+      hiddenToggle.textContent = showHiddenRoutes ? "收起隐藏" : `已隐藏 ${hiddenCount}`;
+    }
     const current = tree.branches[tree.activeBranchId];
     if (focusButton && current.pendingSwipe) focusButton.disabled = true;
     const branchNumbers = new Map(branches.map((branch) => [branch.id, branch.branchNumber]));
@@ -1203,10 +1283,11 @@ function renderTree() {
       ? `第 ${current.sourceSwipeIndex + 1} 个回复待续 · 发送下一楼后加入剧情树 · ${branches.length} 条路线`
       : `当前路线：${branchNumbers.get(current.id) ?? "1"} · ${currentTitle} · ${branches.length} 条路线`;
     if (tree.storageMode === "native") status.textContent = "原生分支 · " + status.textContent;
+    status.textContent += ` · 当前 ${ctx.chat.length} 楼 · 约 ${Math.round(ctx.chat.reduce((sum, message) => sum + String(message?.mes ?? "").length, 0) / 1000)}k 字`;
     const groups = groupForkPoints(branches);
     if (focusButton && compactView) focusButton.disabled = current.pendingSwipe || groups.length === 0;
     const branchEnds = new Map(branches.map((branch) => {
-      if (tree.storageMode === "native") return [branch.id, { floor: branch.endFloor, summary: branch.endSummary ?? "" }];
+      if (tree.storageMode === "native") return [branch.id, { floor: branch.endFloor, summary: storySummary(branch.endSummary ?? "", 150) }];
       const lastId = branch.messageIds.at(-1);
       const last = lastId ? tree.messages[lastId] : branch.forkSnapshot;
       const floor = branch.parentBranchId ? branch.forkIndex + 1 + branch.messageIds.length : branch.messageIds.length;
@@ -1292,16 +1373,18 @@ function renderTree() {
         : `第 ${nextFloor} 楼 · 分支摘要`;
       const nextMessage = branch.messageIds.length ? tree.messages[branch.messageIds[0]] : null;
       const summaryText = branch.parentBranchId
-        ? branch.summary?.trim() || (tree.storageMode === "native" ? branch.endSummary : messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
-        : branch.legacyParentUnavailable ? branch.endSummary || "现存路线" : "主线";
-      return `<article class="story-branch-tree__card${narrow ? " is-narrow" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
-        <div class="story-branch-tree__card-heading">
-          <button class="story-branch-tree__route-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${(active && !isMemoryBlocked(ctx)) || disabled ? "disabled" : ""} title="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(branch.title)}"><span class="story-branch-tree__route-number">${branch.kind === "swipe" ? "重说" : "路线"} ${escapeHtml(branch.branchNumber)}</span> ${escapeHtml(branch.title)}</button>
-          ${branch.parentBranchId ? `<button class="story-branch-tree__note-button" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${disabled ? "disabled" : ""}>分支详情</button>` : ""}
+        ? branch.summary?.trim() || (tree.storageMode === "native" ? storySummary(branch.endSummary ?? "", 150) : messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
+        : branch.legacyParentUnavailable ? storySummary(branch.endSummary ?? "", 150) || "现存路线" : "主线";
+      const floors = routeFloorCount(tree, branch);
+      return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}${activePath.has(branch.id) ? " is-on-path" : ""}${hidden.has(branch.id) ? " is-hidden-route" : ""}${branch.mergedFrom ? " is-merge" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
+        <div class="story-branch-plus__card-heading">
+          <button class="story-branch-plus__route-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${(active && !isMemoryBlocked(ctx)) || disabled ? "disabled" : ""} title="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(branch.title)}"><span class="story-branch-plus__route-number">${branch.kind === "swipe" ? "重说" : "路线"} ${escapeHtml(branch.branchNumber)}</span> ${escapeHtml(branch.title)}</button>
+          ${branch.parentBranchId ? `<button class="story-branch-plus__note-button" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${disabled ? "disabled" : ""}>分支详情</button>` : ""}
         </div>
-        <div class="story-branch-tree__route-fork">${branch.kind === "swipe" ? "回复组" : "分叉点"}：${escapeHtml(forkPointName)}</div>
-        <div class="story-branch-tree__route-summary"><strong>${escapeHtml(summaryLabel)}</strong><p>${escapeHtml(summaryText)}</p></div>
-        ${branch.note ? `<p class="story-branch-tree__branch-note">备注：${escapeHtml(branch.note)}</p>` : ""}
+        <div class="story-branch-plus__route-fork">${branch.kind === "swipe" ? "回复组" : "分叉点"}：${escapeHtml(forkPointName)}<span class="story-branch-plus__route-stats" title="这一段路线自己的楼层数（不含共同前文）">${floors} 楼</span></div>
+        ${branch.mergedFrom ? `<div class="story-branch-plus__route-merge" title="${escapeAttribute(`从原线复制了 ${branch.mergedFrom.count} 楼${branch.mergedFrom.days ? `，日期平移 ${branch.mergedFrom.days} 天` : ""}`)}">⤷ 接回 → ${escapeHtml(branch.mergedFrom.routeTitle ?? "原线")} #${branch.mergedFrom.floor}</div>` : ""}
+        <div class="story-branch-plus__route-summary"><strong>${escapeHtml(summaryLabel)}</strong><p>${escapeHtml(summaryText)}</p></div>
+        ${branch.note ? `<p class="story-branch-plus__branch-note">备注：${escapeHtml(branch.note)}</p>` : ""}
       </article>`;
     }).join("");
     const hubs = groups.map((group) => {
@@ -1310,34 +1393,34 @@ function renderTree() {
       const branchId = group.children[0]?.id;
       const disabled = state.busy || isGenerating();
       const glyph = group.kind === "swipe"
-        ? `<span class="story-branch-tree__reply-glyph" aria-hidden="true"><strong>${forkFloor}</strong><small>${escapeHtml(replyLabel)}</small></span>`
+        ? `<span class="story-branch-plus__reply-glyph" aria-hidden="true"><strong>${forkFloor}</strong><small>${escapeHtml(replyLabel)}</small></span>`
         : `<svg viewBox="0 0 48 48" aria-hidden="true"><text x="24" y="24">${forkFloor}</text></svg>`;
-      return `<article class="story-branch-tree__fork-hub" data-fork-id="${escapeAttribute(group.id)}" data-kind="${group.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px;height:${hubHeight}px">
-        <button class="story-branch-tree__fork-point" data-action="edit-node-note" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="查看和编辑第 ${forkFloor} 楼${group.kind === "swipe" ? "重说回复组" : "分叉点"}：${escapeAttribute(pointName)}" title="${escapeAttribute(`${pointName}：${pointSummary}；鼠标拖动，触屏长按后拖动，点击编辑`)}">
+      return `<article class="story-branch-plus__fork-hub" data-fork-id="${escapeAttribute(group.id)}" data-kind="${group.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px;height:${hubHeight}px">
+        <button class="story-branch-plus__fork-point" data-action="edit-node-note" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="查看和编辑第 ${forkFloor} 楼${group.kind === "swipe" ? "重说回复组" : "分叉点"}：${escapeAttribute(pointName)}" title="${escapeAttribute(`${pointName}：${pointSummary}；鼠标拖动，触屏长按后拖动，点击编辑`)}">
           ${glyph}
         </button>
-        ${group.kind === "swipe" || group.unknown ? "" : `<button class="story-branch-tree__fork-create" data-action="return-to-node" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="从第 ${forkFloor} 楼分叉点继续" title="从此处分支">＋</button>`}
+        ${group.kind === "swipe" || group.unknown ? "" : `<button class="story-branch-plus__fork-create" data-action="return-to-node" data-branch-id="${escapeAttribute(branchId)}" type="button" ${disabled ? "disabled" : ""} aria-label="从第 ${forkFloor} 楼分叉点继续" title="从此处分支">＋</button>`}
       </article>`;
     }).join("");
     const endings = branches.map((branch) => {
       const tail = branchEnds.get(branch.id);
       const heading = `终点 · 第 ${tail?.floor ?? "—"} 楼`;
-      return `<button class="story-branch-tree__ending" data-action="show-end" data-branch-id="${escapeAttribute(branch.id)}" type="button" style="left:0;top:0" aria-current="${branch.id === tree.activeBranchId}" aria-label="查看${escapeAttribute(heading)}的内容" title="点击查看末楼内容，触屏长按拖动">
-        <span class="story-branch-tree__ending-heading"><span class="story-branch-tree__ending-mark" aria-hidden="true"></span>${escapeHtml(heading)}<small>${escapeHtml(branch.title)}</small></span>
-        <span class="story-branch-tree__ending-content">${escapeHtml(tail?.summary || "无摘要")}</span>
+      return `<button class="story-branch-plus__ending${activePath.has(branch.id) ? " is-on-path" : ""}" data-action="show-end" data-branch-id="${escapeAttribute(branch.id)}" type="button" style="left:0;top:0" aria-current="${branch.id === tree.activeBranchId}" aria-label="查看${escapeAttribute(heading)}的内容" title="点击查看末楼内容，触屏长按拖动">
+        <span class="story-branch-plus__ending-heading"><span class="story-branch-plus__ending-mark" aria-hidden="true"></span>${escapeHtml(heading)}<small>${escapeHtml(branch.title)}</small></span>
+        <span class="story-branch-plus__ending-content">${escapeHtml(tail?.summary || "无摘要")}</span>
       </button>`;
     }).join("");
     world.style.width = `${maxX}px`;
     world.style.height = `${maxY}px`;
-    world.innerHTML = `<svg class="story-branch-tree__edges" width="${maxX}" height="${maxY}" aria-hidden="true"></svg>${cards}${hubs}${endings}`;
-    const endingNodes = [...world.querySelectorAll(".story-branch-tree__ending")];
+    world.innerHTML = `<svg class="story-branch-plus__edges" width="${maxX}" height="${maxY}" aria-hidden="true"></svg>${cards}${hubs}${endings}`;
+    const endingNodes = [...world.querySelectorAll(".story-branch-plus__ending")];
     for (const node of endingNodes) node.style.width = `${Math.min(280, Math.max(220, cardWidth - 10))}px`;
-    const measuredHeight = Math.max(204, ...[...world.querySelectorAll(".story-branch-tree__card")].map(node => node.offsetHeight));
+    const measuredHeight = Math.max(204, ...[...world.querySelectorAll(".story-branch-plus__card")].map(node => node.offsetHeight));
     const endHeights = new Map(endingNodes.map(node => [node.dataset.branchId, Math.max(104, node.offsetHeight)]));
     if (measuredHeight !== cardHeight) {
       cardHeight = measuredHeight;
       arrangeRoutes();
-      for (const node of world.querySelectorAll(".story-branch-tree__card, .story-branch-tree__fork-hub")) {
+      for (const node of world.querySelectorAll(".story-branch-plus__card, .story-branch-plus__fork-hub")) {
         const point = node.dataset.forkId ? hubPositions.get(node.dataset.forkId) : positions.get(node.dataset.branchId);
         node.style.left = `${point.x}px`; node.style.top = `${point.y}px`;
       }
@@ -1378,13 +1461,13 @@ function renderTree() {
 }
 
 function applyView() {
-  const world = uiDocument().querySelector('#story-branch-tree [data-role="world"]');
+  const world = uiDocument().querySelector('#story-branch-plus [data-role="world"]');
   if (world) world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
 }
 
 function fitView() {
-  const canvas = uiDocument().querySelector('#story-branch-tree [data-role="canvas"]');
-  const world = uiDocument().querySelector('#story-branch-tree [data-role="world"]');
+  const canvas = uiDocument().querySelector('#story-branch-plus [data-role="canvas"]');
+  const world = uiDocument().querySelector('#story-branch-plus [data-role="world"]');
   if (!canvas || !world) return;
   const layout = renderedLayout;
   const minX = layout?.minX ?? 0;
@@ -1413,14 +1496,14 @@ function focusCurrentBranch() {
   const tree = graphFrom(ctx);
   if (!tree) throw new Error("当前聊天还没有剧情树。");
   validateStoryTree(tree);
-  const canvas = uiDocument().querySelector('#story-branch-tree [data-role="canvas"]');
+  const canvas = uiDocument().querySelector('#story-branch-plus [data-role="canvas"]');
   const layout = renderedLayout;
   if (!canvas || !layout) throw new Error("当前视图没有可定位的路线。");
   const branchId = tree.activeBranchId;
   let centerX;
   let centerY;
   if (layout.compact) {
-    const label = layout.world.querySelector(`.story-branch-tree__compact-label-button[data-branch-id="${CSS.escape(branchId)}"]`);
+    const label = layout.world.querySelector(`.story-branch-plus__compact-label-button[data-branch-id="${CSS.escape(branchId)}"]`);
     if (label) {
       const bounds = label.getBBox();
       centerX = bounds.x + bounds.width / 2;
@@ -1451,7 +1534,7 @@ function clampViewScale(nextScale) {
 }
 
 function zoomAt(nextScale, clientX, clientY) {
-  const canvas = uiDocument().querySelector('#story-branch-tree [data-role="canvas"]');
+  const canvas = uiDocument().querySelector('#story-branch-plus [data-role="canvas"]');
   if (!canvas) return;
   const bounds = canvas.getBoundingClientRect();
   const px = clientX === undefined ? canvas.clientWidth / 2 : clientX - bounds.left;
@@ -1531,7 +1614,7 @@ async function chooseStoryMode(mode) {
   if (current.chat !== owner.chat || current.chatId !== owner.chatId || current.characterId !== owner.characterId) throw Error("聊天已改变，旧故事模式已保存，请重新打开当前故事。");
   pendingModeAction = null;
   await connectMemoryEnhancement();
-  uiDocument().querySelector('#story-branch-tree [data-role="mode-picker"]').hidden = true;
+  uiDocument().querySelector('#story-branch-plus [data-role="mode-picker"]').hidden = true;
   refreshUi();
   request?.action?.();
 }
@@ -1545,7 +1628,7 @@ async function openStoryLibrary(rebuild = false) {
   legacyPlan = null;
   libraryEntries = await nativeStorage.listStories({ rebuild });
   openTree();
-  const root = uiDocument().getElementById("story-branch-tree");
+  const root = uiDocument().getElementById("story-branch-plus");
   root.classList.add("is-library");
   root.querySelector('[data-role="status"]').textContent = `故事与聊天 · ${libraryEntries.length} 项`;
   root.querySelector('[data-role="mode-picker"]').hidden = true;
@@ -1553,8 +1636,8 @@ async function openStoryLibrary(rebuild = false) {
   const library = root.querySelector('[data-role="story-library"]');
   library.hidden = false;
   const mode = currentChatIssue(ctx) ? null : storyMode(ctx);
-  library.innerHTML = `<div class="story-branch-tree__library-tools">${mode !== "single" ? '<button data-action="legacy-find">从当前聊天查找整个故事</button>' : ""}<button data-action="library-rebuild">重建分组</button><button data-action="library-original">查看原始记录</button><button data-action="import-story">导入故事</button>${mode === "native" ? '<button data-action="export-route">导出当前路线</button>' : ""}</div>`
-    + libraryEntries.map((entry, index) => `<article class="story-branch-tree__library-entry"><h3>${escapeHtml(entry.title)}</h3><p>${entry.routes.length} 条${entry.storyId ? "原生路线" : "聊天记录"}</p><div><button data-action="library-open" data-entry="${index}">继续</button>${entry.storyId ? `<button data-action="library-tree" data-entry="${index}">查看分支树</button><button data-action="library-export" data-entry="${index}">导出故事</button><button data-action="library-delete" data-entry="${index}">删除故事</button>` : ""}</div></article>`).join("");
+  library.innerHTML = `<div class="story-branch-plus__library-tools">${mode !== "single" ? '<button data-action="legacy-find">从当前聊天查找整个故事</button>' : ""}<button data-action="library-rebuild">重建分组</button><button data-action="library-original">查看原始记录</button><button data-action="import-story">导入故事</button>${mode === "native" ? '<button data-action="export-route">导出当前路线</button>' : ""}</div>`
+    + libraryEntries.map((entry, index) => `<article class="story-branch-plus__library-entry"><h3>${escapeHtml(entry.title)}</h3><p>${entry.routes.length} 条${entry.storyId ? "原生路线" : "聊天记录"}</p><div><button data-action="library-open" data-entry="${index}">继续</button>${entry.storyId ? `<button data-action="library-tree" data-entry="${index}">查看分支树</button><button data-action="library-export" data-entry="${index}">导出故事</button><button data-action="library-delete" data-entry="${index}">删除故事</button>` : ""}</div></article>`).join("");
 }
 
 async function openLibraryStoryTree(entry) {
@@ -1574,20 +1657,20 @@ async function openLibraryStoryTree(entry) {
 async function findLegacyStory() {
   await openStoryLibrary();
   const controller = legacySearch = new AbortController();
-  const library = uiDocument().querySelector('#story-branch-tree [data-role="story-library"]');
+  const library = uiDocument().querySelector('#story-branch-plus [data-role="story-library"]');
   library.innerHTML = '<h3>查找整个故事</h3><p data-role="legacy-progress" aria-live="polite">正在查找…</p><button data-action="legacy-cancel">取消查找</button>';
   const progress = text => { const el = library.querySelector('[data-role="legacy-progress"]'); if (el) el.textContent = text; };
   try {
     const plan = await runNative(() => nativeStorage.discoverLegacyStory({ signal: controller.signal, onProgress: progress }));
     if (controller.signal.aborted) return;
     legacyPlan = plan;
-    uiDocument().querySelector('#story-branch-tree [data-role="status"]').textContent = "旧原生分支 · 整理预览";
+    uiDocument().querySelector('#story-branch-plus [data-role="status"]').textContent = "旧原生分支 · 整理预览";
     const usable = plan.rows.filter(row => !row.blocked).length;
     const alreadyGrouped = !plan.rows.some(row => !row.blocked && !row.existing);
     library.innerHTML = `<h3>找到 ${usable} 条可整理记录</h3><p>故事：${escapeHtml(plan.title)}</p>`
       + (plan.missing.length ? `<p>未找到来源聊天：${plan.missing.map(escapeHtml).join("、")}。可以整理现存分支，无法恢复已删正文。</p>` : "")
-      + plan.rows.map(row => `<label class="story-branch-tree__legacy-row"><input type="checkbox" data-role="legacy-choice" value="${escapeAttribute(row.chatName)}" ${!row.blocked && (!row.checkpoint || row.chatName === context().chatId || row.existing) ? "checked" : ""} ${row.blocked || row.existing || row.chatName === context().chatId ? "disabled" : ""}><span><strong>${escapeHtml(row.chatName)}</strong><small>${escapeHtml(row.blocked || `${row.messageCount} 楼 · ${row.existing ? "已归组" : row.checkpoint ? "原生检查点（可选）" : row.parentName ? `来源：${row.parentName} · ${row.floor ? `第 ${row.floor} 楼分叉` : "分叉位置未知"}` : "来源起点"}`)}</small></span></label>`).join("")
-      + `<p data-role="legacy-progress" aria-live="polite">${usable < 2 ? "没有找到其他可归组记录。若文件改名或来源关联丢失，目前无法自动找全。" : alreadyGrouped ? "这些记录已归为同一故事，无需重复整理。" : ""}</p><div class="story-branch-tree__library-tools"><button data-action="legacy-accept" ${usable < 2 || alreadyGrouped ? "disabled" : ""}>整理所选记录</button><button data-action="legacy-cancel">返回列表</button></div>`;
+      + plan.rows.map(row => `<label class="story-branch-plus__legacy-row"><input type="checkbox" data-role="legacy-choice" value="${escapeAttribute(row.chatName)}" ${!row.blocked && (!row.checkpoint || row.chatName === context().chatId || row.existing) ? "checked" : ""} ${row.blocked || row.existing || row.chatName === context().chatId ? "disabled" : ""}><span><strong>${escapeHtml(row.chatName)}</strong><small>${escapeHtml(row.blocked || `${row.messageCount} 楼 · ${row.existing ? "已归组" : row.checkpoint ? "原生检查点（可选）" : row.parentName ? `来源：${row.parentName} · ${row.floor ? `第 ${row.floor} 楼分叉` : "分叉位置未知"}` : "来源起点"}`)}</small></span></label>`).join("")
+      + `<p data-role="legacy-progress" aria-live="polite">${usable < 2 ? "没有找到其他可归组记录。若文件改名或来源关联丢失，目前无法自动找全。" : alreadyGrouped ? "这些记录已归为同一故事，无需重复整理。" : ""}</p><div class="story-branch-plus__library-tools"><button data-action="legacy-accept" ${usable < 2 || alreadyGrouped ? "disabled" : ""}>整理所选记录</button><button data-action="legacy-cancel">返回列表</button></div>`;
   } catch (error) {
     if (!controller.signal.aborted) { progress(error.message); throw error; }
     progress("已取消查找，未整理任何记录。");
@@ -1649,7 +1732,7 @@ function showNativeReply(index, swipeId) {
   }
   nativePreview = { chat: ctx.chat, chatId: ctx.chatId, message, index, swipeId,
     variantId: replyVersionId(message, swipeId), text: swipeId === (message.swipe_id ?? 0) ? message.mes : message.swipes[swipeId] };
-  const detail = uiDocument().querySelector('#story-branch-tree [data-role="floor-detail"]');
+  const detail = uiDocument().querySelector('#story-branch-plus [data-role="floor-detail"]');
   openTree();
   detail.querySelector('[data-role="floor-title"]').textContent = `第 ${index + 1} 楼 · 回复 ${swipeId + 1}/${message.swipes.length}（预览）`;
   detail.querySelector('[data-role="floor-content"]').textContent = nativePreview.text;
@@ -1671,7 +1754,7 @@ function checkedNativePreview() {
 function closeFloorDetail() {
   const returnFocus = detailReturnFocus;
   detailReturnFocus = null;
-  const detail = uiDocument().querySelector('#story-branch-tree [data-role="floor-detail"]');
+  const detail = uiDocument().querySelector('#story-branch-plus [data-role="floor-detail"]');
   if (detail) {
     detail.hidden = true;
     detail.querySelector('[data-role="floor-content"]').textContent = "";
@@ -1689,7 +1772,7 @@ function openFloorDetail(detail) {
 }
 
 function openTree() {
-  const panel = uiDocument().getElementById("story-branch-tree");
+  const panel = uiDocument().getElementById("story-branch-plus");
   if (!panel) {
     if (runtimeReady) requestUi(openTree);
     return;
@@ -1701,10 +1784,11 @@ function openTree() {
   panel.hidden = false;
   panel.querySelector('[data-role="story-library"]')?.setAttribute("hidden", "");
   panel.querySelector('[data-role="canvas"]')?.removeAttribute("hidden");
-  document.body.classList.add("story-branch-tree-open");
+  document.body.classList.add("story-branch-plus-open");
   uiSurface?.sync();
   view.needsFit = true;
   renderTree();
+  updateHistoryArrowsToggle();
   if (opening) panel.querySelector('[data-action="close-tree"]')?.focus({ preventScroll: true });
 }
 
@@ -1718,12 +1802,26 @@ function updateViewToggle(button) {
   button.setAttribute("aria-pressed", String(compactView));
 }
 
+function historyArrowsEnabled(ctx = context()) {
+  return ctx?.extensionSettings?.storyBranchPlusHistoryArrows !== false;
+}
+
+function updateHistoryArrowsToggle() {
+  const button = uiDocument().querySelector('#story-branch-plus [data-action="toggle-history-arrows"]');
+  if (!button) return;
+  const enabled = historyArrowsEnabled();
+  button.setAttribute("aria-pressed", String(enabled));
+  button.title = enabled
+    ? "历史楼层的左右箭头由本插件接管（可切换回复）；点击关闭，交给酒馆或其他插件"
+    : "历史楼层的左右箭头未接管；点击开启，由本插件接管";
+}
+
 function updateAppearance() {
-  const solid = context()?.extensionSettings?.storyBranchTreeAppearance === "solid";
-  for (const id of ["story-branch-tree", "story-branch-tree-confirm"]) {
+  const solid = context()?.extensionSettings?.storyBranchPlusAppearance === "solid";
+  for (const id of ["story-branch-plus", "story-branch-plus-confirm"]) {
     uiDocument().getElementById(id)?.classList.toggle("is-solid", solid);
   }
-  const button = uiDocument().querySelector('#story-branch-tree [data-action="toggle-appearance"]');
+  const button = uiDocument().querySelector('#story-branch-plus [data-action="toggle-appearance"]');
   if (button) {
     button.setAttribute("aria-pressed", String(solid));
     button.title = `外观：${solid ? "实心背景" : "跟随酒馆"}；点击切换为${solid ? "跟随酒馆" : "实心背景"}`;
@@ -1733,28 +1831,28 @@ function updateAppearance() {
 function closeTree() {
   legacySearch?.abort();
   legacyPlan = null;
-  const panel = uiDocument().getElementById("story-branch-tree");
+  const panel = uiDocument().getElementById("story-branch-plus");
   if (!panel) return;
   closeConfirmation();
   closeFloorDetail();
   panel.hidden = true;
-  document.body.classList.remove("story-branch-tree-open");
+  document.body.classList.remove("story-branch-plus-open");
   uiSurface?.sync();
 }
 
 function closeConfirmation() {
   const returnFocus = confirmationReturnFocus;
   confirmationReturnFocus = null;
-  const dialog = uiDocument().getElementById("story-branch-tree-confirm");
+  const dialog = uiDocument().getElementById("story-branch-plus-confirm");
   if (dialog) dialog.hidden = true;
   pendingConfirmation = null;
-  document.body.classList.remove("story-branch-tree-confirm-open");
+  document.body.classList.remove("story-branch-plus-confirm-open");
   uiSurface?.sync();
   if (returnFocus?.isConnected && returnFocus.getClientRects().length) returnFocus.focus({ preventScroll: true });
 }
 
 function openConfirmation(request, title, message, acceptLabel) {
-  const dialog = uiDocument().getElementById("story-branch-tree-confirm");
+  const dialog = uiDocument().getElementById("story-branch-plus-confirm");
   if (!dialog && runtimeReady) {
     requestUi(() => openConfirmation(request, title, message, acceptLabel));
     return;
@@ -1772,7 +1870,7 @@ function openConfirmation(request, title, message, acceptLabel) {
   else messageElement.removeAttribute("tabindex");
   dialog.querySelector('[data-action="confirm-accept"]').textContent = acceptLabel;
   dialog.hidden = false;
-  document.body.classList.add("story-branch-tree-confirm-open");
+  document.body.classList.add("story-branch-plus-confirm-open");
   uiSurface?.sync();
   messageElement.scrollTop = 0;
   const focusTarget = request.kind === "help" ? messageElement : dialog.querySelector('[data-action="confirm-accept"]');
@@ -1887,7 +1985,7 @@ async function confirmPendingAction() {
     closeFloorDetail();
   } else if (request.kind === "adopt-legacy") {
     const result = await runNative(() => nativeStorage.adoptLegacyStory(request.plan, request.names, { onProgress: text => {
-      const el = uiDocument().querySelector('#story-branch-tree [data-role="legacy-progress"]'); if (el) el.textContent = text;
+      const el = uiDocument().querySelector('#story-branch-plus [data-role="legacy-progress"]'); if (el) el.textContent = text;
     } }));
     pendingModeAction = null;
     await openStoryLibrary();
@@ -1936,7 +2034,7 @@ async function confirmPendingAction() {
 async function showEndDetail(branchId) {
   const tree = graphFrom(context());
   const branch = tree?.branches?.[branchId];
-  const panel = uiDocument().getElementById("story-branch-tree");
+  const panel = uiDocument().getElementById("story-branch-plus");
   const detail = panel?.querySelector('[data-role="floor-detail"]');
   if (!branch || !detail) throw new Error("找不到这条路线的终点。");
   const owner = context().chat;
@@ -1946,8 +2044,93 @@ async function showEndDetail(branchId) {
   closeFloorDetail();
   const title = getStoryBranchRows(tree).find((row) => row.id === branchId)?.title ?? branch.title;
   detail.querySelector('[data-role="floor-title"]').textContent = `${title} · 第 ${route.length || "—"} 楼`;
-  detail.querySelector('[data-role="floor-content"]').textContent = messageContent(route.at(-1)) || "该楼层还没有内容。";
+  const last = route.at(-1);
+  const summary = plotlineSummary(typeof last === "string" ? last : last?.mes);
+  const body = messageContent(last);
+  detail.querySelector('[data-role="floor-content"]').textContent = summary
+    ? `【摘要】\n${summary}\n\n【正文】\n${body || "（无正文）"}` : body || "该楼层还没有内容。";
+  const actions = detail.querySelector('[data-role="reply-actions"]');
+  if (actions && tree.storageMode === "native" && branchId === tree.activeBranchId && branch.parentBranchId) {
+    actions.innerHTML = '<button data-action="merge-open" title="把原来某条路线某楼之后的剧情复制接到这条分支末尾，生成一个新存档">接回原线…</button>';
+  }
   openFloorDetail(detail);
+}
+
+let mergePlan = null;
+
+function mergeDetail() {
+  const detail = uiDocument().querySelector('#story-branch-plus [data-role="floor-detail"]');
+  if (!detail) throw Error("窗口未加载。");
+  return detail;
+}
+
+function openMergeForm() {
+  const tree = graphFrom(context());
+  const current = tree?.branches[tree.activeBranchId];
+  if (tree?.storageMode !== "native" || !current?.parentBranchId) throw Error("请先切换到要接回的那条分支。");
+  mergePlan = null;
+  const detail = mergeDetail();
+  const rows = getStoryBranchRows(tree).filter(row => row.id !== current.id);
+  const options = rows.map(row => `<option value="${escapeAttribute(row.id)}" ${row.id === current.parentBranchId ? "selected" : ""}>${escapeHtml(`${row.branchNumber} · ${row.title}`)}</option>`).join("");
+  const defaultFloor = Number.isInteger(current.forkFloor) ? current.forkFloor + 1 : 1;
+  detail.querySelector('[data-role="floor-title"]').textContent = "接回原线";
+  detail.querySelector('[data-role="floor-content"]').textContent = `把原线某一楼开始的后续剧情，复制接到当前分支（${context().chat.length} 楼）后面，生成一个新的存档。\n\n原线和当前分支都不会被修改；新存档会作为当前分支的子路线出现在树里。\n\n楼号按酒馆消息上的 # 号填写。例如在原线 #51 开的分支，想接回原线 #53，就填 53。`;
+  detail.querySelector('[data-role="reply-actions"]').innerHTML = `<label>接回到 <select data-role="merge-route">${options}</select></label>
+    <label>从原线 # <input data-role="merge-floor" type="number" min="1" step="1" value="${defaultFloor}" style="width:6em"></label>
+    <button data-action="merge-preview">预览接缝</button>`;
+  openFloorDetail(detail);
+}
+
+async function previewMerge() {
+  const detail = mergeDetail();
+  const routeId = detail.querySelector('[data-role="merge-route"]')?.value;
+  const floor = Number(detail.querySelector('[data-role="merge-floor"]')?.value);
+  const plan = await nativeStorage.planMerge(routeId, floor);
+  const end = lastHeaderDate(plan.branch);
+  const before = lastHeaderDate(plan.source, plan.targetFloor);
+  const days = end && before ? dayNumber(end.date) - dayNumber(before.date) : 0;
+  const fmt = date => `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日`;
+  const count = plan.source.length - plan.targetFloor;
+  const start = plan.branch.length;
+  mergePlan = plan;
+  detail.querySelector('[data-role="floor-title"]').textContent = `接回预览：${plan.target.title} #${plan.targetFloor}`;
+  detail.querySelector('[data-role="floor-content"]').textContent = [
+    `【分支最后一楼 #${start - 1}】`, messageExcerpt(plan.branch.at(-1), 300) || "（空）", "",
+    "────── 接缝 ──────", "",
+    `【原线 #${plan.targetFloor} → 新存档 #${start}】`, messageExcerpt(plan.source[plan.targetFloor], 300) || "（空）", "",
+    `将复制原线 #${plan.targetFloor}–#${plan.source.length - 1} 共 ${count} 楼，放到新存档 #${start}–#${start + count - 1}。`,
+    end && before ? `日期：分支末尾是 ${fmt(end.date)}，原线接回前是 ${fmt(before.date)}，建议平移 ${days} 天。` : "没找到『日期-星期-…』格式的时间头，默认不平移日期，可以手动填天数。",
+    "平移会改：时间头『…』里的日期和星期、<tableEdit> 表格指令里的日期、<Plotline> 摘要里的日期。正文里的日期不改，创建后会提示哪些楼需要你看一眼。",
+    globalThis.stMemoryEnhancementV2?.branchMerge?.version === 1 ? "检测到表格2：会一起整理表格数据，打开新存档后表格2会弹窗让你选择处理方式。" : "",
+  ].filter(line => line !== null).join("\n");
+  detail.querySelector('[data-role="reply-actions"]').innerHTML = `<label>日期平移 <input data-role="merge-days" type="number" step="1" value="${days}" style="width:5em"> 天</label>
+    <button data-action="merge-create">创建接回存档</button><button data-action="merge-open">重新选择</button>`;
+}
+
+async function createMerge() {
+  const plan = mergePlan;
+  if (!plan) throw Error("请先预览接缝。");
+  const days = Math.trunc(Number(mergeDetail().querySelector('[data-role="merge-days"]')?.value) || 0);
+  const result = await runNative(() => nativeStorage.createMerge(plan, { days, beforeWrite: (merged, options) => {
+    const notes = [];
+    const bridge = globalThis.stMemoryEnhancementV2?.branchMerge;
+    if (bridge?.version === 1 && typeof bridge.prepare === "function") {
+      const outcome = bridge.prepare(merged, { ...options, shiftText: text => shiftText(text, days) });
+      if (outcome && outcome.ok === false) throw Error(`表格2 无法整理接回数据：${(outcome.notes ?? []).join("；") || "未知原因"}。已取消，没有创建新存档。`);
+      notes.push(...(outcome?.notes ?? []).slice(1));
+    }
+    return notes;
+  } }));
+  mergePlan = null;
+  closeFloorDetail();
+  closeTree();
+  const flagged = result.flagged.slice(0, 8).map(item => `#${item.floor}（${item.dates.slice(0, 3).join("、")}）`).join("、");
+  toast("success", `已创建接回存档「${result.name}」，复制了 ${result.copied} 楼${days ? `，日期平移 ${days} 天` : ""}。`);
+  if (flagged) toast("info", `这些楼的正文里还写着日期，可能需要手动改：${flagged}${result.flagged.length > 8 ? " 等" : ""}`);
+  for (const note of result.notes) toast("info", note);
+  globalThis.dispatchEvent?.(new CustomEvent("story-branch-plus:merged", { detail: {
+    newChatName: result.name, branchChatName: plan.chatName, sourceChatName: plan.target.chatName, sourceStart: plan.targetFloor,
+    mergedStart: result.mergedStart, count: result.copied, dateShiftDays: days, routeId: result.route.id } }));
 }
 
 function escapeHtml(value) {
@@ -1961,7 +2144,7 @@ function escapeAttribute(value) {
 }
 
 function editNote(title, values = {}, mode = "note") {
-  const panel = uiDocument().getElementById("story-branch-tree");
+  const panel = uiDocument().getElementById("story-branch-plus");
   const editor = panel?.querySelector('[data-role="note-editor"]');
   const titleElement = editor?.querySelector('[data-role="note-title"]');
   const branchNameField = editor?.querySelector('[data-role="branch-name-field"]');
@@ -1986,6 +2169,13 @@ function editNote(title, values = {}, mode = "note") {
   pointSummaryField.querySelector("label").textContent = values.nodeKind === "swipe"
     ? "原路线回复摘要（留空时自动读取本楼）" : "分叉点摘要（留空时自动读取本楼）";
   deleteButton.hidden = mode !== "branch" || !values.branchId;
+  const hideButton = editor.querySelector('[data-action="hide-branch"]');
+  if (hideButton) {
+    const tree = graphFrom(context());
+    const isHidden = Boolean(values.branchId && hiddenRoutes(tree).has(values.branchId));
+    hideButton.hidden = mode !== "branch" || !values.branchId || values.branchId === tree?.activeBranchId;
+    hideButton.textContent = isHidden ? "取消隐藏" : "隐藏路线";
+  }
   if (values.branchId) editor.dataset.branchId = values.branchId;
   else delete editor.dataset.branchId;
   branchNameInput.value = values.title ?? "";
@@ -2023,7 +2213,7 @@ function renderForkButtons() {
     for (let branch = tree.branches[tree.activeBranchId]; branch; branch = tree.branches[branch.parentBranchId]) {
       const sourceId = sourceMessageIdForBranch(tree, branch);
       if (!sourceId || !branch.messageIds[0]) continue;
-      const ids = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_tree_message_id"] });
+      const ids = readStoryBranchMessages(tree, branch.parentBranchId, { fields: ["extra.story_branch_plus_message_id"] });
       const index = ids.findIndex(message => getStoryMessageId(message) === sourceId);
       const source = readRouteFloor(tree, branch.parentBranchId, index);
       if (source) replyAliases.set(branch.messageIds[0], { source, branch });
@@ -2032,20 +2222,20 @@ function renderForkButtons() {
   for (const messageBlock of chat.querySelectorAll(".mes[mesid]")) {
     const buttonBar = messageBlock.querySelector(".mes_buttons");
     if (!buttonBar) continue;
-    buttonBar.classList.toggle("story-branch-tree__managed-fork", enabled);
-    let button = buttonBar.querySelector(':scope > .story-branch-tree__fork-button[data-action="create-branch"]');
-    let swipeButton = buttonBar.querySelector(':scope > .story-branch-tree__fork-button[data-action="create-swipe-branch"]');
-    let historyButton = buttonBar.querySelector(':scope > .story-branch-tree__fork-button[data-action="view-swipe-history"]');
+    buttonBar.classList.toggle("story-branch-plus__managed-fork", enabled);
+    let button = buttonBar.querySelector(':scope > .story-branch-plus__fork-button[data-action="create-branch"]');
+    let swipeButton = buttonBar.querySelector(':scope > .story-branch-plus__fork-button[data-action="create-swipe-branch"]');
+    let historyButton = buttonBar.querySelector(':scope > .story-branch-plus__fork-button[data-action="view-swipe-history"]');
     if (!enabled) {
       button?.remove();
       swipeButton?.remove();
       historyButton?.remove();
-      messageBlock.classList.remove("story-branch-tree__history-swipes");
+      messageBlock.classList.remove("story-branch-plus__history-swipes");
       continue;
     }
     if (!button) {
       button = document.createElement("button");
-      button.className = "story-branch-tree__fork-button";
+      button.className = "story-branch-plus__fork-button";
       button.type = "button";
       button.dataset.action = "create-branch";
       button.innerHTML = '<i class="fa-solid fa-code-branch" aria-hidden="true"></i><span>分支</span>';
@@ -2061,12 +2251,12 @@ function renderForkButtons() {
       && !source.extra?.isSmallSys && source.extra?.swipeable !== false
       && Array.isArray(source.swipes) && source.swipes.filter((value) => typeof value === "string" && value.trim()).length > 1;
     const localSwipeIsSelected = alias && (message?.swipes?.length ?? 0) > 1 && (message.swipe_id ?? 0) > 0;
-    const useHistoryArrows = available && !localSwipeIsSelected
+    const useHistoryArrows = historyArrowsEnabled(ctx) && available && !localSwipeIsSelected
       && (messageIndex < ctx.chat.length - 1 || Boolean(alias));
-    messageBlock.classList.toggle("story-branch-tree__history-swipes", useHistoryArrows);
+    messageBlock.classList.toggle("story-branch-plus__history-swipes", useHistoryArrows);
     if (useHistoryArrows) {
       const selected = alias?.branch.sourceVariantId
-        ? source.swipe_info?.findIndex((info) => info?.extra?.story_branch_tree_variant_id === alias.branch.sourceVariantId)
+        ? source.swipe_info?.findIndex((info) => info?.extra?.story_branch_plus_variant_id === alias.branch.sourceVariantId)
         : message.swipe_id;
       const number = Number.isInteger(selected) && selected >= 0 ? selected : alias?.branch.sourceSwipeIndex ?? 0;
       const counter = messageBlock.querySelector(".swipes-counter");
@@ -2091,7 +2281,7 @@ function renderForkButtons() {
     if (messageIndex > 0 && hasSwipes) {
       if (!swipeButton) {
         swipeButton = document.createElement("button");
-        swipeButton.className = "story-branch-tree__fork-button";
+        swipeButton.className = "story-branch-plus__fork-button";
         swipeButton.type = "button";
         swipeButton.dataset.action = "create-swipe-branch";
         swipeButton.innerHTML = '<i class="fa-solid fa-clone" aria-hidden="true"></i><span>重说分支</span>';
@@ -2108,13 +2298,14 @@ function renderForkButtons() {
 
 function refreshUi({ chatButtons = true } = {}) {
   if (!extensionEnabled) return;
-  if (!uiDocument().getElementById("story-branch-tree")?.hidden) renderTree();
+  try { swipePreview.decorate(); } catch (error) { console.warn("[StoryBranchPlus] swipe preview buttons", error); }
+  if (!uiDocument().getElementById("story-branch-plus")?.hidden) renderTree();
   if (chatButtons) {
     try { renderForkButtons(); }
     catch (error) {
       invalidateMemoryTasks();
       chatLoadIssue = { ...chatOwner(), error };
-      if (!uiDocument().getElementById("story-branch-tree")?.hidden) renderTree();
+      if (!uiDocument().getElementById("story-branch-plus")?.hidden) renderTree();
     }
   }
 }
@@ -2123,7 +2314,7 @@ async function autoArrangeTree() {
   requireChatReady();
   if (state.busy || isGenerating()) throw new Error("请等当前生成结束后再整理剧情树。");
   const ctx = context();
-  if (!isSoloChat(ctx)) throw new Error("剧情分支树仅支持单人角色聊天。");
+  if (!isSoloChat(ctx)) throw new Error("剧情分支树Plus仅支持单人角色聊天。");
   const tree = graphFrom(ctx);
   if (!tree) throw new Error("当前聊天还没有剧情树。");
   delete tree.layout;
@@ -2135,7 +2326,7 @@ async function autoArrangeTree() {
 }
 
 function soloTreeOrCreate(ctx) {
-  if (!isSoloChat(ctx)) throw new Error("剧情分支树仅支持单人角色聊天。");
+  if (!isSoloChat(ctx)) throw new Error("剧情分支树Plus仅支持单人角色聊天。");
   const existing = graphFrom(ctx);
   if (existing) {
     validateStoryTree(existing);
@@ -2228,7 +2419,7 @@ async function projectRoute(ctx, tree) {
   } catch (error) {
     for (const adapter of sameChat() ? prepared.reverse() : []) {
       try { await adapter.onSwitchAborted?.(routeInfo(ctx, previousTree)); }
-      catch (restoreError) { console.error("[StoryBranchTree] Memory adapter could not restore the previous route", restoreError); }
+      catch (restoreError) { console.error("[StoryBranchPlus] Memory adapter could not restore the previous route", restoreError); }
     }
     throw error;
   }
@@ -2304,7 +2495,7 @@ async function projectRoute(ctx, tree) {
         detail: {
           id: ctx.characterId,
           character: ctx.characters?.[ctx.characterId],
-          ...(branchChange ? { storyBranchTree: structuredClone(branchChange) } : {}),
+          ...(branchChange ? { storyBranchPlus: structuredClone(branchChange) } : {}),
         },
       });
     }
@@ -2327,10 +2518,10 @@ async function projectRoute(ctx, tree) {
       if (activeProjection === projection) activeProjection = null;
       for (const adapter of adapters) {
         try { await adapter.onSwitchAborted?.(routeInfo(ctx, previousTree)); }
-        catch (restoreError) { console.error("[StoryBranchTree] Previous route memory could not be restored", restoreError); }
+        catch (restoreError) { console.error("[StoryBranchPlus] Previous route memory could not be restored", restoreError); }
       }
       try { await ctx.printMessages(); }
-      catch (renderError) { console.error("[StoryBranchTree] Previous route could not be rendered", renderError); }
+      catch (renderError) { console.error("[StoryBranchPlus] Previous route could not be rendered", renderError); }
     }
     if (stored && sameChat()) {
       adapterRecoveryKey = getActiveRouteKey();
@@ -2758,7 +2949,7 @@ async function checkCurrentChat(synchronize = true) {
     if (!current()) return;
     invalidateMemoryTasks();
     chatLoadIssue = { ...owner, error };
-    console.warn("[StoryBranchTree] Chat check failed; launcher retained", error);
+    console.warn("[StoryBranchPlus] Chat check failed; launcher retained", error);
     toast("warning", `分支树已加载，当前故事检查失败：${error.message}`);
   }
   if (!current()) return;
@@ -2800,26 +2991,29 @@ function installEvents(ctx) {
   });
   bindEvent(eventSource, types.CHAT_CHANGED, handleChatLoaded);
   bindEvent(eventSource, types.CHAT_LOADED, handleChatLoaded);
-  bindEvent(eventSource, types.MORE_MESSAGES_LOADED, () => { if (!state.busy) renderForkButtons(); });
+  bindEvent(eventSource, types.MORE_MESSAGES_LOADED, () => { if (!state.busy) renderForkButtons(); swipePreview.decorate(); });
+  for (const key of ["CHARACTER_MESSAGE_RENDERED", "MESSAGE_SWIPED", "GENERATION_ENDED"]) {
+    bindEvent(eventSource, types[key], () => queueMicrotask(() => { try { swipePreview.decorate(); } catch {} }));
+  }
   bindEvent(eventSource, types.GENERATION_ENDED, handleMessageChanged);
   bindEvent(eventSource, types.GENERATION_STOPPED, handleMessageChanged);
 }
 
 function installLauncher(menu) {
-  if (document.getElementById("story-branch-tree-wand-container")) return;
+  if (document.getElementById("story-branch-plus-wand-container")) return;
   const container = document.createElement("div");
-  container.id = "story-branch-tree-wand-container";
+  container.id = "story-branch-plus-wand-container";
   container.className = "extension_container";
   const launcher = document.createElement("div");
-  launcher.id = "story-branch-tree-launcher";
+  launcher.id = "story-branch-plus-launcher";
   launcher.className = "list-group-item flex-container flexGap5 interactable";
   launcher.setAttribute("role", "button");
   launcher.tabIndex = 0;
-  launcher.title = "打开剧情分支树";
+  launcher.title = "打开剧情分支树Plus";
   const icon = document.createElement("div");
   icon.className = "fa-fw fa-solid fa-code-branch extensionsMenuExtensionButton";
   const label = document.createElement("span");
-  label.textContent = "剧情分支树";
+  label.textContent = "剧情分支树Plus";
   launcher.append(icon, label);
   container.append(launcher);
   launcher.addEventListener("click", openTree);
@@ -2830,17 +3024,17 @@ function installLauncher(menu) {
 }
 
 function installUi(markup) {
-  if (typeof markup !== "string" || !markup.trim()) throw Error("剧情分支树界面模板加载失败，请检查扩展文件并重新加载页面。");
+  if (typeof markup !== "string" || !markup.trim()) throw Error("剧情分支树Plus界面模板加载失败，请检查扩展文件并重新加载页面。");
   const template = document.createElement("div");
   template.innerHTML = markup;
-  const treePanel = template.querySelector("#story-branch-tree");
-  const confirmDialog = template.querySelector("#story-branch-tree-confirm");
+  const treePanel = template.querySelector("#story-branch-plus");
+  const confirmDialog = template.querySelector("#story-branch-plus-confirm");
   const panelRoles = ["canvas", "world", "status", "empty", "mode-picker", "story-library", "note-editor", "floor-detail"];
   const confirmSelectors = ['[data-role="confirm-title"]', '[data-role="confirm-message"]', '[data-action="confirm-accept"]', '[data-action="confirm-cancel"]'];
   if (!treePanel || !confirmDialog
     || panelRoles.some(role => !treePanel.querySelector(`[data-role="${role}"]`))
     || confirmSelectors.some(selector => !confirmDialog.querySelector(selector))) {
-    throw Error("剧情分支树界面模板不完整，请更新扩展并重新加载页面。");
+    throw Error("剧情分支树Plus界面模板不完整，请更新扩展并重新加载页面。");
   }
   uiSurface.root.append(treePanel, confirmDialog);
   updateAppearance();
@@ -2932,8 +3126,16 @@ function installUi(markup) {
       if (button.dataset.action === "toggle-appearance") {
         const ctx = context();
         if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
-        ctx.extensionSettings.storyBranchTreeAppearance = ctx.extensionSettings.storyBranchTreeAppearance === "solid" ? "theme" : "solid";
+        ctx.extensionSettings.storyBranchPlusAppearance = ctx.extensionSettings.storyBranchPlusAppearance === "solid" ? "theme" : "solid";
         updateAppearance();
+        ctx.saveSettingsDebounced?.();
+      }
+      if (button.dataset.action === "toggle-history-arrows") {
+        const ctx = context();
+        if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
+        ctx.extensionSettings.storyBranchPlusHistoryArrows = !historyArrowsEnabled(ctx);
+        updateHistoryArrowsToggle();
+        renderForkButtons();
         ctx.saveSettingsDebounced?.();
       }
       if (button.dataset.action === "toggle-view") {
@@ -2955,11 +3157,31 @@ function installUi(markup) {
         else pendingNoteEditor?.finish(noteInput.value);
       }
       if (button.dataset.action === "note-cancel") pendingNoteEditor?.finish(null);
+      if (button.dataset.action === "hide-branch") {
+        const branchId = treePanel.querySelector('[data-role="note-editor"]')?.dataset.branchId;
+        const tree = graphFrom(context());
+        if (branchId && tree?.branches[branchId]) {
+          const hide = !hiddenRoutes(tree).has(branchId);
+          setRouteHidden(tree, branchId, hide);
+          pendingNoteEditor?.finish(null);
+          toast("info", hide ? "已在树图中隐藏这条路线及其子路线，聊天记录没有删除。点顶部「已隐藏」可以找回。" : "已取消隐藏。");
+          renderTree();
+        }
+      }
+      if (button.dataset.action === "toggle-hidden") { showHiddenRoutes = !showHiddenRoutes; renderTree(); }
+      if (button.dataset.action === "zoom-in" || button.dataset.action === "zoom-out") {
+        const canvas = treePanel.querySelector('[data-role="canvas"]');
+        const rect = canvas.getBoundingClientRect();
+        zoomAt(view.scale * (button.dataset.action === "zoom-in" ? 1.2 : 1 / 1.2), rect.left + rect.width / 2, rect.top + rect.height / 2);
+      }
       if (button.dataset.action === "delete-branch") {
         const branchId = treePanel.querySelector('[data-role="note-editor"]')?.dataset.branchId;
         if (branchId) openDeleteBranchConfirm(branchId);
       }
       if (button.dataset.action === "show-end") await showEndDetail(button.dataset.branchId);
+      if (button.dataset.action === "merge-open") openMergeForm();
+      if (button.dataset.action === "merge-preview") await previewMerge();
+      if (button.dataset.action === "merge-create") await createMerge();
       if (button.dataset.action === "close-floor-detail") closeFloorDetail();
       if (button.dataset.action === "confirm-branch-switch") openBranchSwitchConfirm(button.dataset.branchId);
       if (button.dataset.action === "confirm-cancel") closeConfirmation();
@@ -2990,7 +3212,7 @@ function installUi(markup) {
   });
   confirmDialog?.addEventListener("click", panelClickHandler);
   treePanel.addEventListener("keydown", (event) => {
-    if ((event.key === "Enter" || event.key === " ") && event.target.matches('.story-branch-tree__compact-tail, .story-branch-tree__compact-label-button')) {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches('.story-branch-plus__compact-tail, .story-branch-plus__compact-label-button')) {
       event.preventDefault();
       event.target.click();
     }
@@ -3031,7 +3253,7 @@ function installUi(markup) {
       }
     }
     if (event.type === "pointerdown") {
-      const ending = event.target.closest(".story-branch-tree__compact-tail, .story-branch-tree__ending");
+      const ending = event.target.closest(".story-branch-plus__compact-tail, .story-branch-plus__ending");
       if (ending) {
         const branchId = ending.dataset.branchId;
         const position = renderedLayout?.compact
@@ -3065,9 +3287,9 @@ function installUi(markup) {
         }
         return;
       }
-      const compactLabel = event.target.closest(".story-branch-tree__compact-label-button");
-      if (compactLabel && !compactLabel.closest(".story-branch-tree__compact-route")) return;
-      const compactRoute = event.target.closest(".story-branch-tree__compact-route");
+      const compactLabel = event.target.closest(".story-branch-plus__compact-label-button");
+      if (compactLabel && !compactLabel.closest(".story-branch-plus__compact-route")) return;
+      const compactRoute = event.target.closest(".story-branch-plus__compact-route");
       if (compactRoute && renderedLayout?.compact) {
         event.preventDefault();
         const targetForkId = compactRoute.dataset.targetForkId;
@@ -3103,11 +3325,11 @@ function installUi(markup) {
         }
         return;
       }
-      const pointButton = event.target.closest(".story-branch-tree__fork-point");
+      const pointButton = event.target.closest(".story-branch-plus__fork-point");
       if (pointButton) {
         event.preventDefault();
-        const compactPoint = renderedLayout?.compact ? pointButton.closest(".story-branch-tree__compact-point") : null;
-        const hub = compactPoint ?? pointButton.closest(".story-branch-tree__fork-hub");
+        const compactPoint = renderedLayout?.compact ? pointButton.closest(".story-branch-plus__compact-point") : null;
+        const hub = compactPoint ?? pointButton.closest(".story-branch-plus__fork-hub");
         const forkId = hub?.dataset.forkId;
         const position = renderedLayout?.hubPositions.get(forkId);
         if (!hub || !forkId || !position) return;
@@ -3139,7 +3361,7 @@ function installUi(markup) {
         return;
       }
       if (event.target.closest("button")) return;
-      const card = event.target.closest(".story-branch-tree__card");
+      const card = event.target.closest(".story-branch-plus__card");
       if (card) {
         event.preventDefault();
         const branchId = card.dataset.branchId;
@@ -3397,7 +3619,7 @@ function installUi(markup) {
 
 function installChatActions() {
   chatClickHandler = (event) => {
-    if (currentChatIssue() && event.target.closest('.story-branch-tree__fork-button, .mes_create_branch, .story-branch-tree__history-swipes .swipe_left, .story-branch-tree__history-swipes .swipe_right')) {
+    if (currentChatIssue() && event.target.closest('.story-branch-plus__fork-button, .mes_create_branch, .story-branch-plus__history-swipes .swipe_left, .story-branch-plus__history-swipes .swipe_right')) {
       event.preventDefault();
       event.stopImmediatePropagation();
       openTree();
@@ -3407,7 +3629,7 @@ function installChatActions() {
       if (originalListOnce) { originalListOnce = false; return; }
       const ctx = context();
       const avatar = ctx?.characters?.[ctx.characterId]?.avatar;
-      const entries = ctx?.extensionSettings?.storyBranchTreeCatalog?.characters?.[avatar]?.routes;
+      const entries = ctx?.extensionSettings?.storyBranchPlusCatalog?.characters?.[avatar]?.routes;
       if (isSoloChat(ctx) && entries && Object.keys(entries).length) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -3416,7 +3638,7 @@ function installChatActions() {
       }
     }
     const arrow = event.target.closest(".swipe_left, .swipe_right");
-    const historicalRow = arrow?.closest(".mes.story-branch-tree__history-swipes");
+    const historicalRow = arrow?.closest(".mes.story-branch-plus__history-swipes");
     if (historicalRow) {
       const messageIndex = Number(historicalRow.getAttribute("mesid"));
       if (storyMode(context()) === "native") {
@@ -3435,7 +3657,7 @@ function installChatActions() {
         .catch((error) => toast("warning", error.message));
       return;
     }
-    const button = event.target.closest(".story-branch-tree__fork-button, .mes_create_branch");
+    const button = event.target.closest(".story-branch-plus__fork-button, .mes_create_branch");
     if (!button) return;
     const nativeButton = button.classList.contains("mes_create_branch");
     if (nativeButton && (!isSoloChat(context()) || !button.closest("#chat .mes[mesid]"))) return;
@@ -3504,7 +3726,7 @@ export async function enable() {
   const loaded = [...document.querySelectorAll('link[rel="stylesheet"]')]
     .some(link => link.href && new URL(link.href).pathname === stylesheet.pathname);
   if (!loaded) {
-    toast("info", "剧情分支树已设为启用，首次启用请按酒馆提示刷新页面。");
+    toast("info", "剧情分支树Plus已设为启用，首次启用请按酒馆提示刷新页面。");
     return;
   }
   await activate();
@@ -3542,14 +3764,15 @@ export async function activate() {
       installEvents(ctx);
       installPublicApi();
       disposeRecentStories = installRecentStories({ getContext: context });
+      swipePreview.install();
       runtimeReady = true;
       await handleChatLoaded();
-      if (runtimeActivation === attempt && extensionEnabled) console.info("[StoryBranchTree] Ready");
+      if (runtimeActivation === attempt && extensionEnabled) console.info("[StoryBranchPlus] Ready");
     } catch (error) {
       if (runtimeActivation !== attempt) return;
       disable();
-      console.error("[StoryBranchTree] Runtime activation failed", error);
-      toast("error", `剧情分支树启动失败：${error.message}`);
+      console.error("[StoryBranchPlus] Runtime activation failed", error);
+      toast("error", `剧情分支树Plus启动失败：${error.message}`);
     } finally {
       if (runtimeActivation === attempt) runtimeActivation = null;
     }
@@ -3558,11 +3781,11 @@ export async function activate() {
 }
 
 async function ensureUi() {
-  if (!extensionEnabled || !runtimeReady) throw Error("剧情分支树尚未启用，请在扩展管理中启用并刷新页面。");
+  if (!extensionEnabled || !runtimeReady) throw Error("剧情分支树Plus尚未启用，请在扩展管理中启用并刷新页面。");
   if (uiActivation) return uiActivation.promise;
   if (uiSurface) return true;
   const attempt = uiActivation = {};
-  const launcher = document.getElementById("story-branch-tree-launcher");
+  const launcher = document.getElementById("story-branch-plus-launcher");
   launcher?.setAttribute("aria-busy", "true");
   if (launcher) launcher.title = "正在加载分支树窗口";
   attempt.promise = Promise.resolve().then(async () => {
@@ -3570,7 +3793,7 @@ async function ensureUi() {
       if (uiActivation !== attempt || !extensionEnabled) return false;
       const markup = await context().renderExtensionTemplateAsync(extensionFolderFromUrl(), "settings", {});
       if (uiActivation !== attempt || !extensionEnabled) return false;
-      uiSurface = createUiSurface(new URL("./style.css?v=0.1.87", import.meta.url).href);
+      uiSurface = createUiSurface(new URL("./style.css?v=0.2.0", import.meta.url).href);
       await uiSurface.ready;
       if (uiActivation !== attempt || !extensionEnabled) return false;
       installUi(markup);
@@ -3581,7 +3804,7 @@ async function ensureUi() {
       throw Error(`分支树窗口加载失败：${error.message} 菜单入口已保留，处理原因后可再次点击打开。`, { cause: error });
     } finally {
       launcher?.removeAttribute("aria-busy");
-      if (launcher) launcher.title = "打开剧情分支树";
+      if (launcher) launcher.title = "打开剧情分支树Plus";
       if (uiActivation === attempt) uiActivation = null;
     }
   });
@@ -3600,7 +3823,7 @@ async function useUi(action) {
 
 function requestUi(action) {
   void useUi(action).catch(error => {
-    console.error("[StoryBranchTree] Could not open window", error);
+    console.error("[StoryBranchPlus] Could not open window", error);
     toast("error", error.message);
   });
 }
@@ -3610,8 +3833,8 @@ function disposeUi() {
   canvasResizeObserver = null;
   if (canvasResizeFrame !== null) cancelAnimationFrame(canvasResizeFrame);
   canvasResizeFrame = null;
-  const panel = uiDocument().getElementById("story-branch-tree");
-  const confirmDialog = uiDocument().getElementById("story-branch-tree-confirm");
+  const panel = uiDocument().getElementById("story-branch-plus");
+  const confirmDialog = uiDocument().getElementById("story-branch-plus-confirm");
   if (panel && panelClickHandler) panel.removeEventListener("click", panelClickHandler);
   if (confirmDialog && panelClickHandler) confirmDialog.removeEventListener("click", panelClickHandler);
   if (panel && canvasPointerHandler) {
@@ -3639,8 +3862,8 @@ function disposeUi() {
   panel?.remove();
   confirmDialog?.remove();
   uiSurface = null;
-  document.body.classList.remove("story-branch-tree-open");
-  document.body.classList.remove("story-branch-tree-confirm-open");
+  document.body.classList.remove("story-branch-plus-open");
+  document.body.classList.remove("story-branch-plus-confirm-open");
 }
 
 export function disable() {
@@ -3655,6 +3878,7 @@ export function disable() {
   menuObserver = null;
   disposeRecentStories?.();
   disposeRecentStories = null;
+  swipePreview.dispose();
   nativeStorage.epoch++;
   for (const [source, eventName, handler] of eventHandlers.splice(0)) {
     source.removeListener(eventName, handler);
@@ -3681,11 +3905,11 @@ export function disable() {
   state.routeSwitching = false;
   // Restore focus while the focused dialog is still connected to the host.
   disposeUi();
-  document.getElementById("story-branch-tree-wand-container")?.remove();
-  document.querySelectorAll(".story-branch-tree__fork-button").forEach((button) => button.remove());
-  document.querySelectorAll(".story-branch-tree__managed-fork").forEach(bar => bar.classList.remove("story-branch-tree__managed-fork"));
-  document.querySelectorAll(".mes.story-branch-tree__history-swipes").forEach(row => {
-    row.classList.remove("story-branch-tree__history-swipes");
+  document.getElementById("story-branch-plus-wand-container")?.remove();
+  document.querySelectorAll(".story-branch-plus__fork-button").forEach((button) => button.remove());
+  document.querySelectorAll(".story-branch-plus__managed-fork").forEach(bar => bar.classList.remove("story-branch-plus__managed-fork"));
+  document.querySelectorAll(".mes.story-branch-plus__history-swipes").forEach(row => {
+    row.classList.remove("story-branch-plus__history-swipes");
     row.querySelector(".swipes-counter")?.removeAttribute("data-story-swipe-count");
   });
 }
@@ -3699,5 +3923,5 @@ async function bootstrap() {
 }
 
 if (typeof globalThis.jQuery === "function") {
-  globalThis.jQuery(() => bootstrap().catch(error => console.error("[StoryBranchTree] Activation failed", error)));
+  globalThis.jQuery(() => bootstrap().catch(error => console.error("[StoryBranchPlus] Activation failed", error)));
 }

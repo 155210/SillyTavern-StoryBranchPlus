@@ -142,7 +142,7 @@ test("TT lists without metadata discover relatives using bounded header reads, n
   assert.equal(f.calls.filter(call => call.path === "/api/chats/get").length, 4);
   assert.deepEqual(f.files, before);
   await f.storage.adoptLegacyStory(plan, plan.rows.map(row => row.chatName));
-  f.ctx.extensionSettings.storyBranchTreeCatalog = { version: 1, characters: {} };
+  f.ctx.extensionSettings.storyBranchPlusCatalog = { version: 1, characters: {} };
   const headerCount = tt.count();
   await f.storage.listStories();
   assert.equal(tt.count(), headerCount, "normal lists do not scan headers");
@@ -345,7 +345,7 @@ test("native initialization is fixed per story and does not embed a single-chat 
   assert.equal(storyMode(ctx), null);
   await storage.initialize();
   assert.equal(storyMode(ctx), "native");
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
   assert.equal(files.size, 1);
   assert.equal(nativeRows(storage.view()).length, 1);
   assert.equal(storage.view().branches[storage.view().activeBranchId].endFloor, 3);
@@ -356,10 +356,10 @@ test("native initialization is fixed per story and does not embed a single-chat 
 
 test("existing single-chat stories never enter native storage", async t => {
   const { ctx, storage } = setup(t);
-  ctx.chatMetadata.story_branch_tree = { version: 1 };
+  ctx.chatMetadata.story_branch_plus = { version: 1 };
   assert.equal(storyMode(ctx), "single");
   await assert.rejects(storage.initialize(), /不能混用/);
-  assert.deepEqual(ctx.chatMetadata.story_branch_tree, { version: 1 });
+  assert.deepEqual(ctx.chatMetadata.story_branch_plus, { version: 1 });
 });
 
 test("historical reply forks notify native swipe listeners in the child before completion", async t => {
@@ -412,7 +412,7 @@ test("native fork uses core branching, repairs only the new file, and switches b
   assert.equal(ctx.chat.length, 2);
   assert.equal(JSON.stringify(files.get("main").slice(1)), original);
   assert.equal(calls.filter(call => call.path === "core:createBranch").length, 1);
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
   await storage.switchRoute(rootId);
   assert.equal(ctx.chatId, "main");
   assert.equal(ctx.chat.at(-1).mes, "A 后续");
@@ -583,14 +583,14 @@ test("invalid bundle is rejected before any file is written", async t => {
 });
 
 test("missing or duplicate reply identities are repaired and remain attached when a reply is selected", () => {
-  const messages = [{ mes: "B", swipes: ["A", "B"], swipe_id: 1, swipe_info: [null, { extra: { story_branch_tree_variant_id: "old" } }] }];
+  const messages = [{ mes: "B", swipes: ["A", "B"], swipe_id: 1, swipe_info: [null, { extra: { story_branch_plus_variant_id: "old" } }] }];
   ensureNativeIdentities(messages);
   const id = getStoryMessageId(messages[0]);
   assert.ok(id);
-  assert.equal(messages[0].swipe_info[0].extra.story_branch_tree_message_id, id);
-  assert.equal(messages[0].swipe_info[1].extra.story_branch_tree_variant_id, "old");
-  assert.equal(messages[0].extra.story_branch_tree_variant_id, "old");
-  assert.notEqual(messages[0].swipe_info[0].extra.story_branch_tree_variant_id, "old");
+  assert.equal(messages[0].swipe_info[0].extra.story_branch_plus_message_id, id);
+  assert.equal(messages[0].swipe_info[1].extra.story_branch_plus_variant_id, "old");
+  assert.equal(messages[0].extra.story_branch_plus_variant_id, "old");
+  assert.notEqual(messages[0].swipe_info[0].extra.story_branch_plus_variant_id, "old");
 });
 
 test("unsupported historical swipe selection stops before creating a native file", async t => {
@@ -679,4 +679,43 @@ test("older chat deletion accepts its documented plain ok acknowledgement", asyn
   };
   await storage.removeStory(id, async () => { ctx.chatId = "fresh"; ctx.chatMetadata = {}; });
   assert.equal(files.size, 0);
+});
+
+test("接回 copies original floors after the branch end into a new file", async t => {
+  const { ctx, storage, files } = setup(t);
+  ctx.chat.push({ mes: "『2025年6月14日-星期六』原线回复", is_user: false, extra: {}, hash_sheets_v2: { keep: true } },
+    { mes: "原线提问", is_user: true, extra: {} },
+    { mes: "『2025年6月15日-星期日』原线后续<tableEdit>insertRow(4, {1: \"2025-06-15\"})</tableEdit>", is_user: false, extra: {} });
+  await storage.initialize();
+  const mainId = storage.metadata().route.id;
+  const mainIds = ctx.chat.map(getStoryMessageId);
+  await storage.createBranch(3);
+  ctx.chat.push({ mes: "分支提问", is_user: true, extra: {} }, { mes: "『2025年6月20日-星期五』分支剧情", is_user: false, extra: {} });
+  ctx.chatMetadata.bbi_shared_until = 1;
+  const branchName = ctx.chatId;
+  const branchId = storage.metadata().route.id;
+  const plan = await storage.planMerge(mainId, 5);
+  assert.equal(plan.source.length, 6);
+  let seen;
+  const result = await storage.createMerge(plan, { days: 5, beforeWrite: (merged, options) => { seen = options; merged.metadata.v2 = "prepared"; return ["note"]; } });
+  assert.equal(result.copied, 1);
+  assert.equal(seen.sourceStart, 5);
+  assert.equal(seen.mergedStart, 6);
+  assert.equal(seen.branchPoint, 3);
+  assert.equal(ctx.chatId, result.name);
+  assert.equal(ctx.chat.length, 7);
+  assert.ok(ctx.chat[6].mes.includes("『2025年6月20日-星期五』"));
+  assert.ok(ctx.chat[6].mes.includes("2025-06-20"));
+  assert.ok(!mainIds.includes(getStoryMessageId(ctx.chat[6])));
+  assert.equal(ctx.chatMetadata.v2, "prepared");
+  assert.ok(ctx.chatMetadata.bbi_shared_until > 1);
+  assert.equal(ctx.chatMetadata.main_chat, branchName);
+  const route = storage.metadata().route;
+  assert.equal(route.parentBranchId, branchId);
+  assert.equal(route.mergedFrom.floor, 5);
+  assert.ok(files.get("main")[0].chat_metadata.bbi_shared_until > 1);
+  assert.equal(files.get("main").length, 7);
+  assert.equal(files.get(branchName).length, 7);
+  assert.doesNotThrow(() => nativeRows(storage.view()));
+  await assert.rejects(storage.planMerge(mainId, 99), /楼层要在/);
 });
