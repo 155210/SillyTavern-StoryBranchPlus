@@ -1247,3 +1247,19 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   background: var(--SmartThemeBlurTintColor, #222); border: 1px solid #c0504d; border-radius: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / 50%);
 }
 .story-branch-plus__swipes-confirm p { flex: 1 1 100%; margin: 0; }
+
+/* ---------- 树图体验（Plus） ---------- */
+.story-branch-plus__card.is-on-path,
+.story-branch-plus__ending.is-on-path {
+  box-shadow: 0 0 0 2px var(--sbp-path-color, #e9b44c), 0 0 14px rgb(233 180 76 / 35%);
+}
+.story-branch-plus__card.is-hidden-route { opacity: .5; border-style: dashed; }
+.story-branch-plus__route-stats {
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: .85em;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  opacity: .75;
+  white-space: nowrap;
+}

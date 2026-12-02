@@ -51,7 +51,7 @@ const BRANCH_CHANGED_EVENT = "story-branch-plus:changed";
 const PUBLIC_API_KEY = "SillyTavernStoryBranchPlus";
 const API_READY_EVENT = "story-branch-plus:ready";
 const CHAT_READ_ONLY_ACTIONS = new Set(["close-tree", "back-to-tree", "story-library", "story-help", "library-original", "retry-chat",
-  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "toggle-history-arrows", "zoom-reset", "toggle-view", "legacy-cancel"]);
+  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "toggle-history-arrows", "zoom-in", "zoom-out", "toggle-hidden", "zoom-reset", "toggle-view", "legacy-cancel"]);
 const routeAdapters = new Map();
 const memoryTasks = new Set();
 let memoryTaskEpoch = 0;
@@ -232,6 +232,43 @@ function graphFrom(ctx) {
     return nativeStorage.view(ctx);
   }
   return ctx?.chatMetadata?.[TREE_METADATA_KEY] ?? null;
+}
+
+let showHiddenRoutes = false;
+
+function hiddenKey(tree, ctx = context()) {
+  return tree?.storageMode === "native" ? `story:${nativeStorage.metadata()?.storyId ?? ""}` : `chat:${ctx?.chatId ?? ""}`;
+}
+
+function hiddenRoutes(tree, ctx = context()) {
+  const list = ctx?.extensionSettings?.storyBranchPlusHidden?.[hiddenKey(tree, ctx)];
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+function setRouteHidden(tree, branchId, hidden) {
+  const ctx = context();
+  if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
+  const all = ctx.extensionSettings.storyBranchPlusHidden ??= {};
+  const set = hiddenRoutes(tree, ctx);
+  if (hidden) set.add(branchId); else set.delete(branchId);
+  if (set.size) all[hiddenKey(tree, ctx)] = [...set]; else delete all[hiddenKey(tree, ctx)];
+  ctx.saveSettingsDebounced?.();
+}
+
+/** Drops hidden routes with their descendants; never the active path. */
+function visibleRows(rows, tree, hidden) {
+  const path = new Set();
+  for (let branch = tree.branches[tree.activeBranchId]; branch; branch = tree.branches[branch.parentBranchId]) path.add(branch.id);
+  const gone = new Set();
+  for (const row of rows) {
+    if (!path.has(row.id) && (hidden.has(row.id) || gone.has(row.parentBranchId))) gone.add(row.id);
+  }
+  return { rows: rows.filter(row => !gone.has(row.id)), path, hiddenCount: gone.size };
+}
+
+function routeFloorCount(tree, branch) {
+  if (tree.storageMode === "native") return Math.max(0, (branch.endFloor ?? 0) - (branch.parentBranchId ? branch.forkFloor ?? 0 : 0));
+  return branch.messageIds?.length ?? 0;
 }
 
 function getStoryBranchRows(tree) {
@@ -1223,7 +1260,15 @@ function renderTree() {
       empty.textContent = status.textContent;
       return;
     }
-    const branches = getStoryBranchRows(tree);
+    const allBranches = getStoryBranchRows(tree);
+    const hidden = hiddenRoutes(tree, ctx);
+    const { rows: branches, path: activePath, hiddenCount } = showHiddenRoutes ? { rows: allBranches, path: visibleRows(allBranches, tree, new Set()).path, hiddenCount: 0 } : visibleRows(allBranches, tree, hidden);
+    const hiddenToggle = root.querySelector('[data-action="toggle-hidden"]');
+    if (hiddenToggle) {
+      hiddenToggle.hidden = !hidden.size;
+      hiddenToggle.setAttribute("aria-pressed", String(showHiddenRoutes));
+      hiddenToggle.textContent = showHiddenRoutes ? "收起隐藏" : `已隐藏 ${hiddenCount}`;
+    }
     const current = tree.branches[tree.activeBranchId];
     if (focusButton && current.pendingSwipe) focusButton.disabled = true;
     const branchNumbers = new Map(branches.map((branch) => [branch.id, branch.branchNumber]));
@@ -1232,6 +1277,7 @@ function renderTree() {
       ? `第 ${current.sourceSwipeIndex + 1} 个回复待续 · 发送下一楼后加入剧情树 · ${branches.length} 条路线`
       : `当前路线：${branchNumbers.get(current.id) ?? "1"} · ${currentTitle} · ${branches.length} 条路线`;
     if (tree.storageMode === "native") status.textContent = "原生分支 · " + status.textContent;
+    status.textContent += ` · 当前 ${ctx.chat.length} 楼 · 约 ${Math.round(ctx.chat.reduce((sum, message) => sum + String(message?.mes ?? "").length, 0) / 1000)}k 字`;
     const groups = groupForkPoints(branches);
     if (focusButton && compactView) focusButton.disabled = current.pendingSwipe || groups.length === 0;
     const branchEnds = new Map(branches.map((branch) => {
@@ -1323,12 +1369,13 @@ function renderTree() {
       const summaryText = branch.parentBranchId
         ? branch.summary?.trim() || (tree.storageMode === "native" ? storySummary(branch.endSummary ?? "", 150) : messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
         : branch.legacyParentUnavailable ? storySummary(branch.endSummary ?? "", 150) || "现存路线" : "主线";
-      return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
+      const floors = routeFloorCount(tree, branch);
+      return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}${activePath.has(branch.id) ? " is-on-path" : ""}${hidden.has(branch.id) ? " is-hidden-route" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
         <div class="story-branch-plus__card-heading">
           <button class="story-branch-plus__route-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${(active && !isMemoryBlocked(ctx)) || disabled ? "disabled" : ""} title="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(branch.title)}"><span class="story-branch-plus__route-number">${branch.kind === "swipe" ? "重说" : "路线"} ${escapeHtml(branch.branchNumber)}</span> ${escapeHtml(branch.title)}</button>
           ${branch.parentBranchId ? `<button class="story-branch-plus__note-button" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${disabled ? "disabled" : ""}>分支详情</button>` : ""}
         </div>
-        <div class="story-branch-plus__route-fork">${branch.kind === "swipe" ? "回复组" : "分叉点"}：${escapeHtml(forkPointName)}</div>
+        <div class="story-branch-plus__route-fork">${branch.kind === "swipe" ? "回复组" : "分叉点"}：${escapeHtml(forkPointName)}<span class="story-branch-plus__route-stats" title="这一段路线自己的楼层数（不含共同前文）">${floors} 楼</span></div>
         <div class="story-branch-plus__route-summary"><strong>${escapeHtml(summaryLabel)}</strong><p>${escapeHtml(summaryText)}</p></div>
         ${branch.note ? `<p class="story-branch-plus__branch-note">备注：${escapeHtml(branch.note)}</p>` : ""}
       </article>`;
@@ -1351,7 +1398,7 @@ function renderTree() {
     const endings = branches.map((branch) => {
       const tail = branchEnds.get(branch.id);
       const heading = `终点 · 第 ${tail?.floor ?? "—"} 楼`;
-      return `<button class="story-branch-plus__ending" data-action="show-end" data-branch-id="${escapeAttribute(branch.id)}" type="button" style="left:0;top:0" aria-current="${branch.id === tree.activeBranchId}" aria-label="查看${escapeAttribute(heading)}的内容" title="点击查看末楼内容，触屏长按拖动">
+      return `<button class="story-branch-plus__ending${activePath.has(branch.id) ? " is-on-path" : ""}" data-action="show-end" data-branch-id="${escapeAttribute(branch.id)}" type="button" style="left:0;top:0" aria-current="${branch.id === tree.activeBranchId}" aria-label="查看${escapeAttribute(heading)}的内容" title="点击查看末楼内容，触屏长按拖动">
         <span class="story-branch-plus__ending-heading"><span class="story-branch-plus__ending-mark" aria-hidden="true"></span>${escapeHtml(heading)}<small>${escapeHtml(branch.title)}</small></span>
         <span class="story-branch-plus__ending-content">${escapeHtml(tail?.summary || "无摘要")}</span>
       </button>`;
@@ -2034,6 +2081,13 @@ function editNote(title, values = {}, mode = "note") {
   pointSummaryField.querySelector("label").textContent = values.nodeKind === "swipe"
     ? "原路线回复摘要（留空时自动读取本楼）" : "分叉点摘要（留空时自动读取本楼）";
   deleteButton.hidden = mode !== "branch" || !values.branchId;
+  const hideButton = editor.querySelector('[data-action="hide-branch"]');
+  if (hideButton) {
+    const tree = graphFrom(context());
+    const isHidden = Boolean(values.branchId && hiddenRoutes(tree).has(values.branchId));
+    hideButton.hidden = mode !== "branch" || !values.branchId || values.branchId === tree?.activeBranchId;
+    hideButton.textContent = isHidden ? "取消隐藏" : "隐藏路线";
+  }
   if (values.branchId) editor.dataset.branchId = values.branchId;
   else delete editor.dataset.branchId;
   branchNameInput.value = values.title ?? "";
@@ -3015,6 +3069,23 @@ function installUi(markup) {
         else pendingNoteEditor?.finish(noteInput.value);
       }
       if (button.dataset.action === "note-cancel") pendingNoteEditor?.finish(null);
+      if (button.dataset.action === "hide-branch") {
+        const branchId = treePanel.querySelector('[data-role="note-editor"]')?.dataset.branchId;
+        const tree = graphFrom(context());
+        if (branchId && tree?.branches[branchId]) {
+          const hide = !hiddenRoutes(tree).has(branchId);
+          setRouteHidden(tree, branchId, hide);
+          pendingNoteEditor?.finish(null);
+          toast("info", hide ? "已在树图中隐藏这条路线及其子路线，聊天记录没有删除。点顶部「已隐藏」可以找回。" : "已取消隐藏。");
+          renderTree();
+        }
+      }
+      if (button.dataset.action === "toggle-hidden") { showHiddenRoutes = !showHiddenRoutes; renderTree(); }
+      if (button.dataset.action === "zoom-in" || button.dataset.action === "zoom-out") {
+        const canvas = treePanel.querySelector('[data-role="canvas"]');
+        const rect = canvas.getBoundingClientRect();
+        zoomAt(view.scale * (button.dataset.action === "zoom-in" ? 1.2 : 1 / 1.2), rect.left + rect.width / 2, rect.top + rect.height / 2);
+      }
       if (button.dataset.action === "delete-branch") {
         const branchId = treePanel.querySelector('[data-role="note-editor"]')?.dataset.branchId;
         if (branchId) openDeleteBranchConfirm(branchId);

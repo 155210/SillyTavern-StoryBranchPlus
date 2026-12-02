@@ -9,6 +9,9 @@
       <button type="button" data-action="story-library" title="按故事整理聊天记录">故事</button>
       <button type="button" data-action="retry-chat" title="重新检查当前聊天与记忆适配" hidden>重试检查</button>
       <button type="button" data-action="library-original" title="进入酒馆原始聊天管理" hidden>原始记录</button>
+      <button type="button" data-action="zoom-out" title="缩小" aria-label="缩小">−</button>
+      <button type="button" data-action="zoom-in" title="放大" aria-label="放大">＋</button>
+      <button type="button" data-action="toggle-hidden" aria-pressed="false" title="显示被隐藏的路线" hidden>已隐藏</button>
       <button type="button" data-action="zoom-reset" title="让整棵树回到画布内" aria-label="重置视图"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4"/><circle cx="12" cy="9" r="1.5"/><path d="M12 10.5V16m-4 0h8"/></svg><span class="story-branch-plus__button-label">重置</span></button>
       <button type="button" data-action="focus-current" title="定位到正在聊天的路线" aria-label="定位当前路线"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg><span class="story-branch-plus__button-label">当前</span></button>
       <button type="button" data-action="auto-arrange" title="按分叉关系重新排版；清除手动位置" aria-label="重新排版"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2.5v19"/><rect x="7.5" y="3" width="12.5" height="4" rx="1"/><rect x="7.5" y="10" width="9" height="4" rx="1"/><rect x="7.5" y="17" width="12.5" height="4" rx="1"/></svg><span class="story-branch-plus__button-label">排版</span></button>
@@ -54,6 +57,7 @@
       <label for="story-branch-plus-note-input">备注（可选）</label>
       <textarea id="story-branch-plus-note-input" data-role="note-input" maxlength="1000" rows="5" placeholder="写下这条路线的备注"></textarea>
       <div class="story-branch-plus__note-editor-actions">
+        <button type="button" data-action="hide-branch" hidden title="只在树图里隐藏这条路线及其子路线，聊天文件不动，可随时恢复">隐藏路线</button>
         <button type="button" data-action="delete-branch" hidden>删除分支</button>
         <button type="button" data-action="note-cancel">取消</button>
         <button type="button" data-action="note-save">保存</button>
