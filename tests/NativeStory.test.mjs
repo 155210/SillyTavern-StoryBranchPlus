@@ -680,3 +680,42 @@ test("older chat deletion accepts its documented plain ok acknowledgement", asyn
   await storage.removeStory(id, async () => { ctx.chatId = "fresh"; ctx.chatMetadata = {}; });
   assert.equal(files.size, 0);
 });
+
+test("接回 copies original floors after the branch end into a new file", async t => {
+  const { ctx, storage, files } = setup(t);
+  ctx.chat.push({ mes: "『2025年6月14日-星期六』原线回复", is_user: false, extra: {}, hash_sheets_v2: { keep: true } },
+    { mes: "原线提问", is_user: true, extra: {} },
+    { mes: "『2025年6月15日-星期日』原线后续<tableEdit>insertRow(4, {1: \"2025-06-15\"})</tableEdit>", is_user: false, extra: {} });
+  await storage.initialize();
+  const mainId = storage.metadata().route.id;
+  const mainIds = ctx.chat.map(getStoryMessageId);
+  await storage.createBranch(3);
+  ctx.chat.push({ mes: "分支提问", is_user: true, extra: {} }, { mes: "『2025年6月20日-星期五』分支剧情", is_user: false, extra: {} });
+  ctx.chatMetadata.bbi_shared_until = 1;
+  const branchName = ctx.chatId;
+  const branchId = storage.metadata().route.id;
+  const plan = await storage.planMerge(mainId, 5);
+  assert.equal(plan.source.length, 6);
+  let seen;
+  const result = await storage.createMerge(plan, { days: 5, beforeWrite: (merged, options) => { seen = options; merged.metadata.v2 = "prepared"; return ["note"]; } });
+  assert.equal(result.copied, 1);
+  assert.equal(seen.sourceStart, 5);
+  assert.equal(seen.mergedStart, 6);
+  assert.equal(seen.branchPoint, 3);
+  assert.equal(ctx.chatId, result.name);
+  assert.equal(ctx.chat.length, 7);
+  assert.ok(ctx.chat[6].mes.includes("『2025年6月20日-星期五』"));
+  assert.ok(ctx.chat[6].mes.includes("2025-06-20"));
+  assert.ok(!mainIds.includes(getStoryMessageId(ctx.chat[6])));
+  assert.equal(ctx.chatMetadata.v2, "prepared");
+  assert.ok(ctx.chatMetadata.bbi_shared_until > 1);
+  assert.equal(ctx.chatMetadata.main_chat, branchName);
+  const route = storage.metadata().route;
+  assert.equal(route.parentBranchId, branchId);
+  assert.equal(route.mergedFrom.floor, 5);
+  assert.ok(files.get("main")[0].chat_metadata.bbi_shared_until > 1);
+  assert.equal(files.get("main").length, 7);
+  assert.equal(files.get(branchName).length, 7);
+  assert.doesNotThrow(() => nativeRows(storage.view()));
+  await assert.rejects(storage.planMerge(mainId, 99), /楼层要在/);
+});

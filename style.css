@@ -1263,3 +1263,5 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   opacity: .75;
   white-space: nowrap;
 }
+.story-branch-plus__card.is-merge { border-style: dashed; }
+.story-branch-plus__route-merge { font-size: .85em; opacity: .85; border-top: 1px dashed currentColor; padding-top: 2px; }

@@ -30,6 +30,7 @@ import { installRecentStories } from "./modules/RecentStories.js?v=0.2.0";
 import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.0";
 import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.0";
 import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.0";
+import { shiftText, lastHeaderDate, dayNumber } from "./modules/DateShift.js?v=0.2.0";
 import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.0";
 import * as tavernCore from "../../../../script.js";
 import { shouldSendOnEnter } from "../../../RossAscends-mods.js";
@@ -1370,12 +1371,13 @@ function renderTree() {
         ? branch.summary?.trim() || (tree.storageMode === "native" ? storySummary(branch.endSummary ?? "", 150) : messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
         : branch.legacyParentUnavailable ? storySummary(branch.endSummary ?? "", 150) || "现存路线" : "主线";
       const floors = routeFloorCount(tree, branch);
-      return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}${activePath.has(branch.id) ? " is-on-path" : ""}${hidden.has(branch.id) ? " is-hidden-route" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
+      return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}${activePath.has(branch.id) ? " is-on-path" : ""}${hidden.has(branch.id) ? " is-hidden-route" : ""}${branch.mergedFrom ? " is-merge" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
         <div class="story-branch-plus__card-heading">
           <button class="story-branch-plus__route-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${(active && !isMemoryBlocked(ctx)) || disabled ? "disabled" : ""} title="切换到路线 ${escapeAttribute(branch.branchNumber)}：${escapeAttribute(branch.title)}"><span class="story-branch-plus__route-number">${branch.kind === "swipe" ? "重说" : "路线"} ${escapeHtml(branch.branchNumber)}</span> ${escapeHtml(branch.title)}</button>
           ${branch.parentBranchId ? `<button class="story-branch-plus__note-button" data-action="edit-branch-note" data-branch-id="${escapeAttribute(branch.id)}" type="button" ${disabled ? "disabled" : ""}>分支详情</button>` : ""}
         </div>
         <div class="story-branch-plus__route-fork">${branch.kind === "swipe" ? "回复组" : "分叉点"}：${escapeHtml(forkPointName)}<span class="story-branch-plus__route-stats" title="这一段路线自己的楼层数（不含共同前文）">${floors} 楼</span></div>
+        ${branch.mergedFrom ? `<div class="story-branch-plus__route-merge" title="${escapeAttribute(`从原线复制了 ${branch.mergedFrom.count} 楼${branch.mergedFrom.days ? `，日期平移 ${branch.mergedFrom.days} 天` : ""}`)}">⤷ 接回 → ${escapeHtml(branch.mergedFrom.routeTitle ?? "原线")} #${branch.mergedFrom.floor}</div>` : ""}
         <div class="story-branch-plus__route-summary"><strong>${escapeHtml(summaryLabel)}</strong><p>${escapeHtml(summaryText)}</p></div>
         ${branch.note ? `<p class="story-branch-plus__branch-note">备注：${escapeHtml(branch.note)}</p>` : ""}
       </article>`;
@@ -2042,7 +2044,88 @@ async function showEndDetail(branchId) {
   const body = messageContent(last);
   detail.querySelector('[data-role="floor-content"]').textContent = summary
     ? `【摘要】\n${summary}\n\n【正文】\n${body || "（无正文）"}` : body || "该楼层还没有内容。";
+  const actions = detail.querySelector('[data-role="reply-actions"]');
+  if (actions && tree.storageMode === "native" && branchId === tree.activeBranchId && branch.parentBranchId) {
+    actions.innerHTML = '<button data-action="merge-open" title="把原来某条路线某楼之后的剧情复制接到这条分支末尾，生成一个新存档">接回原线…</button>';
+  }
   openFloorDetail(detail);
+}
+
+let mergePlan = null;
+
+function mergeDetail() {
+  const detail = uiDocument().querySelector('#story-branch-plus [data-role="floor-detail"]');
+  if (!detail) throw Error("窗口未加载。");
+  return detail;
+}
+
+function openMergeForm() {
+  const tree = graphFrom(context());
+  const current = tree?.branches[tree.activeBranchId];
+  if (tree?.storageMode !== "native" || !current?.parentBranchId) throw Error("请先切换到要接回的那条分支。");
+  mergePlan = null;
+  const detail = mergeDetail();
+  const rows = getStoryBranchRows(tree).filter(row => row.id !== current.id);
+  const options = rows.map(row => `<option value="${escapeAttribute(row.id)}" ${row.id === current.parentBranchId ? "selected" : ""}>${escapeHtml(`${row.branchNumber} · ${row.title}`)}</option>`).join("");
+  const defaultFloor = Number.isInteger(current.forkFloor) ? current.forkFloor + 1 : 1;
+  detail.querySelector('[data-role="floor-title"]').textContent = "接回原线";
+  detail.querySelector('[data-role="floor-content"]').textContent = `把原线某一楼开始的后续剧情，复制接到当前分支（${context().chat.length} 楼）后面，生成一个新的存档。\n\n原线和当前分支都不会被修改；新存档会作为当前分支的子路线出现在树里。\n\n楼号按酒馆消息上的 # 号填写。例如在原线 #51 开的分支，想接回原线 #53，就填 53。`;
+  detail.querySelector('[data-role="reply-actions"]').innerHTML = `<label>接回到 <select data-role="merge-route">${options}</select></label>
+    <label>从原线 # <input data-role="merge-floor" type="number" min="1" step="1" value="${defaultFloor}" style="width:6em"></label>
+    <button data-action="merge-preview">预览接缝</button>`;
+  openFloorDetail(detail);
+}
+
+async function previewMerge() {
+  const detail = mergeDetail();
+  const routeId = detail.querySelector('[data-role="merge-route"]')?.value;
+  const floor = Number(detail.querySelector('[data-role="merge-floor"]')?.value);
+  const plan = await nativeStorage.planMerge(routeId, floor);
+  const end = lastHeaderDate(plan.branch);
+  const before = lastHeaderDate(plan.source, plan.targetFloor);
+  const days = end && before ? dayNumber(end.date) - dayNumber(before.date) : 0;
+  const fmt = date => `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日`;
+  const count = plan.source.length - plan.targetFloor;
+  const start = plan.branch.length;
+  mergePlan = plan;
+  detail.querySelector('[data-role="floor-title"]').textContent = `接回预览：${plan.target.title} #${plan.targetFloor}`;
+  detail.querySelector('[data-role="floor-content"]').textContent = [
+    `【分支最后一楼 #${start - 1}】`, messageExcerpt(plan.branch.at(-1), 300) || "（空）", "",
+    "────── 接缝 ──────", "",
+    `【原线 #${plan.targetFloor} → 新存档 #${start}】`, messageExcerpt(plan.source[plan.targetFloor], 300) || "（空）", "",
+    `将复制原线 #${plan.targetFloor}–#${plan.source.length - 1} 共 ${count} 楼，放到新存档 #${start}–#${start + count - 1}。`,
+    end && before ? `日期：分支末尾是 ${fmt(end.date)}，原线接回前是 ${fmt(before.date)}，建议平移 ${days} 天。` : "没找到『日期-星期-…』格式的时间头，默认不平移日期，可以手动填天数。",
+    "平移会改：时间头『…』里的日期和星期、<tableEdit> 表格指令里的日期、<Plotline> 摘要里的日期。正文里的日期不改，创建后会提示哪些楼需要你看一眼。",
+    globalThis.stMemoryEnhancementV2?.branchMerge?.version === 1 ? "检测到表格2：会一起整理表格数据，打开新存档后表格2会弹窗让你选择处理方式。" : "",
+  ].filter(line => line !== null).join("\n");
+  detail.querySelector('[data-role="reply-actions"]').innerHTML = `<label>日期平移 <input data-role="merge-days" type="number" step="1" value="${days}" style="width:5em"> 天</label>
+    <button data-action="merge-create">创建接回存档</button><button data-action="merge-open">重新选择</button>`;
+}
+
+async function createMerge() {
+  const plan = mergePlan;
+  if (!plan) throw Error("请先预览接缝。");
+  const days = Math.trunc(Number(mergeDetail().querySelector('[data-role="merge-days"]')?.value) || 0);
+  const result = await runNative(() => nativeStorage.createMerge(plan, { days, beforeWrite: (merged, options) => {
+    const notes = [];
+    const bridge = globalThis.stMemoryEnhancementV2?.branchMerge;
+    if (bridge?.version === 1 && typeof bridge.prepare === "function") {
+      const outcome = bridge.prepare(merged, { ...options, shiftText: text => shiftText(text, days) });
+      if (outcome && outcome.ok === false) throw Error(`表格2 无法整理接回数据：${(outcome.notes ?? []).join("；") || "未知原因"}。已取消，没有创建新存档。`);
+      notes.push(...(outcome?.notes ?? []).slice(1));
+    }
+    return notes;
+  } }));
+  mergePlan = null;
+  closeFloorDetail();
+  closeTree();
+  const flagged = result.flagged.slice(0, 8).map(item => `#${item.floor}（${item.dates.slice(0, 3).join("、")}）`).join("、");
+  toast("success", `已创建接回存档「${result.name}」，复制了 ${result.copied} 楼${days ? `，日期平移 ${days} 天` : ""}。`);
+  if (flagged) toast("info", `这些楼的正文里还写着日期，可能需要手动改：${flagged}${result.flagged.length > 8 ? " 等" : ""}`);
+  for (const note of result.notes) toast("info", note);
+  globalThis.dispatchEvent?.(new CustomEvent("story-branch-plus:merged", { detail: {
+    newChatName: result.name, branchChatName: plan.chatName, sourceChatName: plan.target.chatName, sourceStart: plan.targetFloor,
+    mergedStart: result.mergedStart, count: result.copied, dateShiftDays: days, routeId: result.route.id } }));
 }
 
 function escapeHtml(value) {
@@ -3091,6 +3174,9 @@ function installUi(markup) {
         if (branchId) openDeleteBranchConfirm(branchId);
       }
       if (button.dataset.action === "show-end") await showEndDetail(button.dataset.branchId);
+      if (button.dataset.action === "merge-open") openMergeForm();
+      if (button.dataset.action === "merge-preview") await previewMerge();
+      if (button.dataset.action === "merge-create") await createMerge();
       if (button.dataset.action === "close-floor-detail") closeFloorDetail();
       if (button.dataset.action === "confirm-branch-switch") openBranchSwitchConfirm(button.dataset.branchId);
       if (button.dataset.action === "confirm-cancel") closeConfirmation();

@@ -1,5 +1,6 @@
 import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.0";
 import { storySummary } from "./StoryText.js?v=0.2.0";
+import { shiftMessage, proseDates } from "./DateShift.js?v=0.2.0";
 import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.0";
 
 export const NATIVE_KEY = "story_branch_plus_native";
@@ -55,6 +56,16 @@ export function ensureNativeIdentities(messages) {
     const selected = message.swipe_info[message.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id;
     if (selected) message.extra.story_branch_plus_variant_id = selected;
   }
+}
+
+/** Drops this plugin's message/reply identity so a copy gets fresh ids. */
+export function clearIdentity(message) {
+  for (const extra of [message.extra, ...(Array.isArray(message.swipe_info) ? message.swipe_info.map(info => info?.extra) : [])]) {
+    if (!extra || typeof extra !== "object") continue;
+    delete extra.story_branch_plus_message_id;
+    delete extra.story_branch_plus_variant_id;
+  }
+  return message;
 }
 
 export function nativeRows(tree) {
@@ -370,6 +381,78 @@ export class NativeStoryStorage {
       if (created && !opened) throw Error(`${error.message} 新聊天「${created}」已保留，可从原始记录查看。`);
       throw error;
     }
+  }
+  /**
+   * 接回: plan copying floors [targetFloor..] of another route after the end of
+   * the current route. Reads only; nothing is written.
+   */
+  async planMerge(targetRouteId, targetFloor) {
+    const ctx = this.context();
+    const metadata = this.metadata(ctx);
+    if (!metadata || storyMode(ctx) !== "native") throw Error("接回只支持原生分支模式的故事。");
+    const tree = this.view(ctx);
+    const target = tree.branches[targetRouteId];
+    if (!target) throw Error("找不到要接回的路线。");
+    if (targetRouteId === metadata.route.id) throw Error("不能接回到当前路线自己。");
+    const records = await this.read(target.chatName);
+    if (records[0].chat_metadata[NATIVE_KEY]?.route?.id !== targetRouteId) throw Error("路线文件身份已改变，请重建分组。");
+    const source = records.slice(1);
+    const sourceMetadata = records[0].chat_metadata;
+    if (!Number.isInteger(targetFloor) || targetFloor < 1 || targetFloor >= source.length) throw Error(`原线楼层要在 #1 到 #${source.length - 1} 之间。`);
+    return { metadata, target, source, sourceMetadata, targetFloor, branch: structuredClone(ctx.chat), chatName: nameOf(ctx.chatId) };
+  }
+  async createMerge(plan, { days = 0, beforeWrite } = {}) {
+    const ctx = this.context();
+    const owner = this.owner(ctx);
+    if (nameOf(ctx.chatId) !== plan.chatName || this.metadata(ctx)?.route.id !== plan.metadata.route.id) throw Error("当前聊天已改变，请重新预览接回。");
+    await ctx.saveChat();
+    this.assertOwner(owner);
+    const header = structuredClone((await this.read(plan.chatName, owner))[0]);
+    this.assertOwner(owner);
+    const branch = structuredClone(ctx.chat);
+    const copies = structuredClone(plan.source.slice(plan.targetFloor)).map(message => {
+      clearIdentity(message);
+      return shiftMessage(message, days);
+    });
+    const messages = [...branch, ...copies];
+    // Fresh ids for copies only; the branch floors keep theirs (shared prefix).
+    ensureNativeIdentities(messages);
+    const id = uuid();
+    const lastBranch = branch.at(-1);
+    const route = { id, parentBranchId: plan.metadata.route.id, title: `接回 → ${plan.target.title} #${plan.targetFloor}`, createdAt: Date.now(),
+      createdOrder: Object.values(this.catalog().routes).filter(entry => entry.storyId === plan.metadata.storyId)
+        .reduce((max, entry) => Math.max(max, entry.route.createdOrder ?? 0), 0) + 1,
+      branchKind: "continuation", forkFloor: branch.length, forkMessageId: getStoryMessageId(lastBranch),
+      forkVariantId: lastBranch?.swipe_info?.[lastBranch.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id ?? null,
+      sourceMessageId: null, sourceVariantId: null, sourceSwipeIndex: null,
+      forkSummary: excerpt(lastBranch?.mes), endFloor: messages.length, endSummary: excerpt(messages.at(-1)?.mes),
+      replies: { ...plan.metadata.route.replies },
+      mergedFrom: { routeId: plan.target.id, routeTitle: plan.target.title, floor: plan.targetFloor, count: copies.length, days } };
+    const sharedUntil = markSharedImages(ctx);
+    header.chat_metadata = { ...header.chat_metadata, main_chat: plan.chatName,
+      [NATIVE_KEY]: { version: 1, storyId: plan.metadata.storyId, rootRouteId: plan.metadata.rootRouteId, storyTitle: plan.metadata.storyTitle, route },
+      [SHARED_IMAGES_KEY]: sharedUntil };
+    delete header.chat_metadata[MODE_KEY];
+    header.create_date = new Date().toISOString();
+    const notes = await beforeWrite?.({ metadata: header.chat_metadata, messages }, {
+      branchPoint: Number.isInteger(plan.metadata.route.forkFloor) ? plan.metadata.route.forkFloor - 1 : null, sourceStart: plan.targetFloor,
+      sourceMessages: plan.source, sourceMetadata: plan.sourceMetadata,
+      mergedStart: branch.length, count: copies.length, dateShiftDays: days, sourceChatName: plan.target.chatName, branchChatName: plan.chatName }) ?? [];
+    this.assertOwner(owner);
+    const name = `${plan.chatName} - 接回${plan.targetFloor} - ${id.slice(0, 8)}`.slice(0, 180);
+    await this.write(name, [header, ...messages], owner);
+    // Copied floors may reference images first drawn in the original route.
+    try {
+      const original = await this.read(plan.target.chatName, owner);
+      original[0].chat_metadata[SHARED_IMAGES_KEY] = Math.max(Number(original[0].chat_metadata[SHARED_IMAGES_KEY]) || 0, sharedUntil);
+      await this.write(plan.target.chatName, original, owner);
+    } catch (error) { notes.push(`原线没能写入宝绘共享标记：${error.message}`); }
+    await ctx.saveChat();
+    this.remember(header.chat_metadata[NATIVE_KEY], name);
+    await ctx.openCharacterChat(name);
+    this.syncCurrent();
+    const flagged = copies.map((message, index) => ({ floor: branch.length + index, dates: proseDates(message.mes) })).filter(item => item.dates.length);
+    return { name, route, notes, flagged, copied: copies.length, mergedStart: branch.length };
   }
   async switchRoute(id) {
     const owner = this.owner();
