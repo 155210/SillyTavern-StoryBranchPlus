@@ -32,7 +32,7 @@
 - **原生模式**：每条路线是独立聊天文件，正常持久化保存该聊天自己的消息和元数据。不会再创建一份 `adapterStates` 镜像；`notifyMemoryChanged` 更新任务版本，使竞争任务失效，不保存树图布局或扩展设置，消息/元数据仍由插件沿用酒馆保存。路线楼数等描述由原有消息事件同步。
 - 原生模式的 `getRouteMessages()` 同步读取当前路线；非当前路线返回 `null`，不会偷偷下载文件。需要目标路线数据的准备钩子使用 `change.getMessages()`。`getRouteMetadata()` 对当前路线复制插件声明的当前元数据字段；非当前路线返回 `null`，不是已归档容器快照。
 - `cacheKey` 应视为不透明字符串。单聊天模式仍为 `[chatId, branchId]`；原生模式为 `[storyId, branchId]` 的 JSON 字符串，以便新文件名尚未分配时，准备钩子和完成事件仍使用同一个键。原生 RouteInfo/RouteChange 额外提供 `storyId`；新原生分支准备时 `chatId` 为 `null`，打开文件后的完成事件填入实际聊天名。
-- 原生切换仍执行已注册适配器的准备/历史分叉/完成钩子，走酒馆正常聊天加载事件，不额外投影所有路线或伪造带 `detail.storyBranchTree` 的加载事件。接入者须在准备期间暂停普通加载回调，避免恢复及自动总结重复执行。`onFork` 返回的已声明元数据只写入新文件；切换已有路线时，准备返回的已声明元数据在目标打开后应用。
+- 原生切换仍执行已注册适配器的准备/历史分叉/完成钩子，走酒馆正常聊天加载事件，不额外投影所有路线或伪造带 `detail.storyBranchPlus` 的加载事件。接入者须在准备期间暂停普通加载回调，避免恢复及自动总结重复执行。`onFork` 返回的已声明元数据只写入新文件；切换已有路线时，准备返回的已声明元数据在目标打开后应用。
 - 原生分叉继承源聊天的当前元数据，不会自动撤销包含分叉点之后剧情的摘要。历史回溯由插件依据其逐楼/逐回复数据和 `onFork` 完成；没有历史依据时不得宣称记忆完整或直接把新路线视为空记忆。
 - 0.1.70 指定历史重说创建新原生文件时，在目标聊天打开并核对身份后、`afterSwitch` 前补发一次原生 `MESSAGE_SWIPED`，参数为目标消息的零基索引。普通分叉与重新打开已有路线不补发。监听器应返回真实恢复 Promise；插件自行启动的防抖任务仍由插件负责，事件派发完成不代表这些任务已结束。此事件让插件重新处理回复，不会自动为没有历史快照的数据建立历史版本。
 
@@ -51,7 +51,7 @@
 
 ```js
 const host = window; // 同源酒馆助手脚本改为 parent
-const api = host.SillyTavernStoryBranchTree;
+const api = host.SillyTavernStoryBranchPlus;
 const route = api?.getActiveRoute() ?? null;
 
 console.log(route?.cacheKey ?? "普通聊天");
@@ -76,9 +76,9 @@ console.log(messages); // 无可用路线或所需能力时为 null
 
 ### 加载顺序与宿主
 
-API 位于 `window.SillyTavernStoryBranchTree`。同源酒馆助手脚本使用 `parent.SillyTavernStoryBranchTree`，事件也监听父页面；不要监听脚本 iframe 自己的 `window`。
+API 位于 `window.SillyTavernStoryBranchPlus`。同源酒馆助手脚本使用 `parent.SillyTavernStoryBranchPlus`，事件也监听父页面；不要监听脚本 iframe 自己的 `window`。
 
-先尝试读取已安装 API，再监听 `story-branch-tree:ready`。这个事件只表示 API 安装完成，不表示聊天加载完成、记忆恢复完成或每条消息更新。不用定时轮询。
+先尝试读取已安装 API，再监听 `story-branch-plus:ready`。这个事件只表示 API 安装完成，不表示聊天加载完成、记忆恢复完成或每条消息更新。不用定时轮询。
 
 <a id="minimal-example"></a>
 
@@ -104,7 +104,7 @@ function installExampleMemory(host = window) {
   }
 
   function connect() {
-    const candidate = host.SillyTavernStoryBranchTree;
+    const candidate = host.SillyTavernStoryBranchPlus;
     if (candidate === api && unregister) return;
     unregister?.();
     unregister = null;
@@ -130,11 +130,11 @@ function installExampleMemory(host = window) {
   const eventSource = ctx().eventSource;
   const loadedEvent = ctx().eventTypes?.CHAT_LOADED;
   function onChatLoaded(event) {
-    if (event?.detail?.storyBranchTree) return; // 分支恢复交给钩子
+    if (event?.detail?.storyBranchPlus) return; // 分支恢复交给钩子
     showLast(); // 普通聊天加载只显示已有数据
   }
 
-  host.addEventListener("story-branch-tree:ready", onReady);
+  host.addEventListener("story-branch-plus:ready", onReady);
   if (loadedEvent) eventSource?.on(loadedEvent, onChatLoaded);
   onReady();
 
@@ -144,7 +144,7 @@ function installExampleMemory(host = window) {
       const current = ctx();
       const index = current.chat.length - 1;
       if (index < 0) throw new Error("请先准备一条测试消息");
-      const routed = api && api === host.SillyTavernStoryBranchTree
+      const routed = api && api === host.SillyTavernStoryBranchPlus
         && api.getActiveRouteKey();
       const task = routed ? api.beginMemoryTask(id, { from: index, to: index + 1 }) : null;
       try {
@@ -160,7 +160,7 @@ function installExampleMemory(host = window) {
       }
     },
     dispose() {
-      host.removeEventListener("story-branch-tree:ready", onReady);
+      host.removeEventListener("story-branch-plus:ready", onReady);
       if (loadedEvent) eventSource?.removeListener(loadedEvent, onChatLoaded);
       unregister?.();
       unregister = null;
@@ -275,7 +275,7 @@ function installBranchSupport(memory, host = window) {
   let unregister = null;
 
   function connect() {
-    const candidate = host.SillyTavernStoryBranchTree;
+    const candidate = host.SillyTavernStoryBranchPlus;
     if (candidate === api && unregister) return true;
     unregister?.();
     unregister = null;
@@ -301,8 +301,8 @@ function installBranchSupport(memory, host = window) {
         const ctx = host.SillyTavern.getContext();
         const messages = change.getMessages({
           to: change.fork.inheritedMessageCount,
-          fields: ["mes", "extra.story_branch_tree_message_id",
-            "extra.story_branch_tree_variant_id", "ExampleMessageMemory"],
+          fields: ["mes", "extra.story_branch_plus_message_id",
+            "extra.story_branch_plus_variant_id", "ExampleMessageMemory"],
         });
         const store = await memory.snapshotAtFork({
           fork: change.fork, messages, store: ctx.chatMetadata.ExampleMemoryStore,
@@ -331,11 +331,11 @@ function installBranchSupport(memory, host = window) {
   function onReady() {
     try { connect(); } catch (error) { memory.reportError(error); }
   }
-  host.addEventListener("story-branch-tree:ready", onReady);
+  host.addEventListener("story-branch-plus:ready", onReady);
   onReady();
 
   return () => {
-    host.removeEventListener("story-branch-tree:ready", onReady);
+    host.removeEventListener("story-branch-plus:ready", onReady);
     unregister?.();
     unregister = null;
     api = null;
@@ -362,7 +362,7 @@ function installBranchSupport(memory, host = window) {
 
 ```js
 async function summarizeRange(memory, from, to, host = window) {
-  const api = host.SillyTavernStoryBranchTree;
+  const api = host.SillyTavernStoryBranchPlus;
   if (!api?.capabilities?.memoryTasks || !api.getActiveRouteKey()) {
     return memory.summarizeWithoutBranches(from, to);
   }
@@ -419,7 +419,7 @@ async function summarizeRange(memory, from, to, host = window) {
 
 ```js
 function recordSelectedReply(message, fields) {
-  const key = "story_branch_tree_swipe_message_fields";
+  const key = "story_branch_plus_swipe_message_fields";
   const snapshot = Object.fromEntries(fields.map(field => [field,
     Object.hasOwn(message, field)
       ? { present: true, value: structuredClone(message[field]) }
@@ -451,7 +451,7 @@ function recordSelectedReply(message, fields) {
 ```js
 ({
   version: 1,
-  eventName: "story-branch-tree:changed",
+  eventName: "story-branch-plus:changed",
   capabilities: {
     rangedMessages: true,     // from / to / fields 读取
     memoryTasks: true,        // 任务凭证及变更通知
@@ -665,9 +665,9 @@ api.notifyMemoryChanged("example-memory-v1", {
 
 ### 事件与去重
 
-- `story-branch-tree:ready`：宿主 window，detail 为 `{ version: 1 }`，用来接入 API。
-- `CHAT_LOADED`：酒馆原生 eventSource。若 `event.detail.storyBranchTree` 存在，表示分支投影过程；该值是 RouteChange，不能在此重复恢复/生成。
-- `story-branch-tree:changed`：宿主 window，detail 为 RouteChange，实际路线切换或成功恢复重试后发出。普通聊天加载和每条新消息不触发它。
+- `story-branch-plus:ready`：宿主 window，detail 为 `{ version: 1 }`，用来接入 API。
+- `CHAT_LOADED`：酒馆原生 eventSource。若 `event.detail.storyBranchPlus` 存在，表示分支投影过程；该值是 RouteChange，不能在此重复恢复/生成。
+- `story-branch-plus:changed`：宿主 window，detail 为 RouteChange，实际路线切换或成功恢复重试后发出。普通聊天加载和每条新消息不触发它。
 - 同一次正常切换的 CHAT_LOADED 标记及完成事件具有相同 transitionId；双重接收时按它去重。memory-retry 可以没有 transitionId，不能无条件丢掉无 ID 的重试通知。
 
 只识别路线的监听示例如下；完整钩子接入者用完成事件更新 UI，不在此重复恢复记忆：
@@ -676,7 +676,7 @@ api.notifyMemoryChanged("example-memory-v1", {
 function listenRoutes(onRoute, host = window) {
   const ctx = host.SillyTavern.getContext();
   let lastTransitionId = null;
-  const refresh = () => onRoute(host.SillyTavernStoryBranchTree?.getActiveRoute() ?? null);
+  const refresh = () => onRoute(host.SillyTavernStoryBranchPlus?.getActiveRoute() ?? null);
   function onChanged(event) {
     const change = event.detail;
     if (change?.transitionId && change.transitionId === lastTransitionId) return;
@@ -684,16 +684,16 @@ function listenRoutes(onRoute, host = window) {
     refresh();
   }
   function onLoaded(event) {
-    if (event?.detail?.storyBranchTree) return; // 等待成功完成事件
+    if (event?.detail?.storyBranchPlus) return; // 等待成功完成事件
     refresh();
   }
-  host.addEventListener("story-branch-tree:ready", refresh);
-  host.addEventListener("story-branch-tree:changed", onChanged);
+  host.addEventListener("story-branch-plus:ready", refresh);
+  host.addEventListener("story-branch-plus:changed", onChanged);
   ctx.eventSource.on(ctx.eventTypes.CHAT_LOADED, onLoaded);
   refresh();
   return () => {
-    host.removeEventListener("story-branch-tree:ready", refresh);
-    host.removeEventListener("story-branch-tree:changed", onChanged);
+    host.removeEventListener("story-branch-plus:ready", refresh);
+    host.removeEventListener("story-branch-plus:changed", onChanged);
     ctx.eventSource.removeListener(ctx.eventTypes.CHAT_LOADED, onLoaded);
   };
 }

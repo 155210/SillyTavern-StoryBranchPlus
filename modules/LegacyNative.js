@@ -1,3 +1,4 @@
+import { storySummary } from "./StoryText.js?v=0.2.0";
 // Old native branches reference filenames, not our story IDs. Never infer an edge from a title.
 const nameOf = value => typeof value === "string" ? value.replace(/\.jsonl$/i, "") : "";
 
@@ -68,7 +69,7 @@ export function summarizeLegacy(records, getMessageId, makeId) {
     if (typeof message.extra?.bookmark_link === "string") checkpoints.add(nameOf(message.extra.bookmark_link));
   });
   return { identities, knownIdentities: messages.map(getMessageId), links, checkpoints, messageCount: messages.length,
-    endSummary: String(messages.at(-1)?.mes ?? "").slice(0, 150),
+    endSummary: storySummary(messages.at(-1)?.mes),
     signatures: messages.map(message => replySignature(message, message.mes)),
     variants: messages.map(message => new Set([message.mes, ...(message.swipes ?? [])].filter(text => typeof text === "string")
       .map(text => replySignature(message, text)))) };

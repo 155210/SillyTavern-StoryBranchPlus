@@ -1,5 +1,5 @@
 const ADAPTER_ID = "muyoo-memory-v1";
-const REPLY_FIELDS_KEY = "story_branch_tree_swipe_message_fields";
+const REPLY_FIELDS_KEY = "story_branch_plus_swipe_message_fields";
 const MESSAGE_FIELDS = ["hash_sheets", "dataTable", "tableEditMatches", "two_step_links", "two_step_waiting", "uid"];
 const ROOT = "/scripts/extensions/third-party/st-memory-enhancement";
 const UNSAFE_CACHE_IDS = new Set(["__proto__", "constructor", "prototype"]);
@@ -86,11 +86,11 @@ export function mergeMuyooCellPools(current, checkpoint) {
 
 /** All wrappers are confined to this plugin's objects and identified event callbacks. */
 export function createMuyooMemoryCompatibility({ getContext, getApi, importModule = path => import(path),
-  getPlugin = () => globalThis.stMemoryEnhancement, report = error => console.error("[StoryBranchTree] Muyoo memory", error) }) {
+  getPlugin = () => globalThis.stMemoryEnhancement, report = error => console.error("[StoryBranchPlus] Muyoo memory", error) }) {
   let instance = null;
   let loading = null;
   let lifecycle = 0;
-  const hasBranches = () => Object.keys(getContext()?.chatMetadata?.story_branch_tree?.branches ?? {}).length > 1;
+  const hasBranches = () => Object.keys(getContext()?.chatMetadata?.story_branch_plus?.branches ?? {}).length > 1;
   const solo = () => {
     const ctx = getContext();
     return ctx?.characterId !== undefined && ctx.characterId !== null && ctx.groupId == null;

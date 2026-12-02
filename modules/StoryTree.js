@@ -1,9 +1,9 @@
-import { captureMemoryState, restoreMemoryState } from "./MemoryState.js?v=0.1.75";
+import { captureMemoryState, restoreMemoryState } from "./MemoryState.js?v=0.2.0";
 
-export const TREE_METADATA_KEY = "story_branch_tree";
-export const SWIPE_MESSAGE_FIELDS_KEY = "story_branch_tree_swipe_message_fields";
-const MESSAGE_ID_KEY = "story_branch_tree_message_id";
-const VARIANT_ID_KEY = "story_branch_tree_variant_id";
+export const TREE_METADATA_KEY = "story_branch_plus";
+export const SWIPE_MESSAGE_FIELDS_KEY = "story_branch_plus_swipe_message_fields";
+const MESSAGE_ID_KEY = "story_branch_plus_message_id";
+const VARIANT_ID_KEY = "story_branch_plus_variant_id";
 const CORE_MESSAGE_FIELDS = new Set(["__proto__", "constructor", "prototype", "extra", "mes", "name", "is_user", "is_system", "swipes", "swipe_info", "swipe_id", "variables", "send_date", "gen_started", "gen_finished"]);
 
 function adapterFieldNames(fields) {

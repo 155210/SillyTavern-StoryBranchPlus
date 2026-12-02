@@ -43,7 +43,7 @@ function fixture(api, config) {
     const mes = Buffer.from(body.slice(0, config.textLength)).toString("utf8");
     return { mes, is_user: index % 2 === 0, is_hidden: index % 11 === 0,
       PluginMemory: { events: [`event-${index}`], values: Array.from({ length: 16 }, (_, i) => index + i) },
-      extra: { story_branch_tree_message_id: makeId() } };
+      extra: { story_branch_plus_message_id: makeId() } };
   };
   const messages = Array.from({ length: config.rootCount }, (_, index) => makeMessage(index));
   const tree = api.createStoryTree(messages, makeId);

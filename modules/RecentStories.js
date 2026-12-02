@@ -32,7 +32,7 @@ export function installRecentStories({ getContext, chat = globalThis.document?.g
     if (!panel) return;
     const rows = [...panel.querySelectorAll(".recentChat")].map(node => ({ node,
       avatar: node.dataset.avatar, file: node.dataset.file, group: node.dataset.group }));
-    const groups = recentStoryGroups(rows, getContext()?.extensionSettings?.storyBranchTreeCatalog?.characters);
+    const groups = recentStoryGroups(rows, getContext()?.extensionSettings?.storyBranchPlusCatalog?.characters);
     const title = panel.querySelector(".recentChatsTitle");
     if (!groups.length || !title) return;
     const cleanups = [], folded = [];
@@ -41,9 +41,9 @@ export function installRecentStories({ getContext, chat = globalThis.document?.g
         ?? group.find(row => !row.node.classList.contains("hidden")) ?? group[0];
       folded.push(...group.filter(row => row !== representative).map(row => row.node));
       const badge = document.createElement("small");
-      badge.className = "story-branch-tree__recent-badge";
+      badge.className = "story-branch-plus__recent-badge";
       badge.textContent = `故事 · ${group.length} 条最近路线`;
-      badge.title = "打开聊天后，通过剧情分支树切换路线。下方预览及原生操作对应当前显示的路线。";
+      badge.title = "打开聊天后，通过剧情分支树Plus切换路线。下方预览及原生操作对应当前显示的路线。";
       const container = representative.node.querySelector(".chatStats") ?? representative.node;
       container.append(badge);
       cleanups.push(() => badge.remove());
@@ -51,9 +51,9 @@ export function installRecentStories({ getContext, chat = globalThis.document?.g
     let expanded = false;
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "story-branch-tree__recent-toggle interactable";
+    button.className = "story-branch-plus__recent-toggle interactable";
     function apply() {
-      for (const node of folded) node.classList.toggle("story-branch-tree__recent-folded", !expanded);
+      for (const node of folded) node.classList.toggle("story-branch-plus__recent-folded", !expanded);
       button.textContent = expanded ? "收起路线" : "展开路线";
       button.title = expanded ? "将同一故事的路线收起为一项" : "显示每条路线的独立聊天记录";
       button.setAttribute("aria-expanded", String(expanded));
@@ -62,7 +62,7 @@ export function installRecentStories({ getContext, chat = globalThis.document?.g
     button.addEventListener("click", toggle);
     title.append(button); apply();
     restore = () => {
-      for (const node of folded) node.classList.remove("story-branch-tree__recent-folded");
+      for (const node of folded) node.classList.remove("story-branch-plus__recent-folded");
       for (const cleanup of cleanups) cleanup();
       button.removeEventListener("click", toggle); button.remove();
     };

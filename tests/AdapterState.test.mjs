@@ -89,7 +89,7 @@ test("adapter fields cannot replace story content, native reply data, or variabl
 });
 
 test("imported message IDs cannot alter the prototype of a memory snapshot map", () => {
-  const chat = [{ is_user: false, mes: "导入消息", extra: { story_branch_tree_message_id: "__proto__" }, PluginMemory: { value: 7 } }];
+  const chat = [{ is_user: false, mes: "导入消息", extra: { story_branch_plus_message_id: "__proto__" }, PluginMemory: { value: 7 } }];
   const tree = createStoryTree(chat);
   captureStoryBranchAdapterState(tree, tree.rootBranchId, chat, "test-memory", ["PluginMemory"]);
   const restored = JSON.parse(JSON.stringify(tree));

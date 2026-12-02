@@ -1,18 +1,28 @@
-import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.1.75";
-import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.1.75";
+import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.0";
+import { storySummary } from "./StoryText.js?v=0.2.0";
+import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.0";
 
-export const NATIVE_KEY = "story_branch_tree_native";
-export const MODE_KEY = "story_branch_tree_mode";
-const SETTINGS_KEY = "storyBranchTreeCatalog";
+export const NATIVE_KEY = "story_branch_plus_native";
+export const MODE_KEY = "story_branch_plus_mode";
+const SETTINGS_KEY = "storyBranchPlusCatalog";
+// 宝绘 (ST-BaiBai-Image) contract: images created up to this time may be shared
+// with copied chats, so deleting one there removes only the record, not the file.
+export const SHARED_IMAGES_KEY = "bbi_shared_until";
+export function markSharedImages(ctx, now = Date.now()) {
+  const value = Math.max(Number(ctx.chatMetadata?.[SHARED_IMAGES_KEY]) || 0, now);
+  if (typeof ctx.updateChatMetadata === "function") ctx.updateChatMetadata({ [SHARED_IMAGES_KEY]: value });
+  else if (ctx.chatMetadata) ctx.chatMetadata[SHARED_IMAGES_KEY] = value;
+  return value;
+}
 const uuid = () => globalThis.crypto?.randomUUID?.() ?? `story-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const nameOf = value => String(value ?? "").replace(/\.jsonl$/i, "");
-const excerpt = value => String(value ?? "").slice(0, 150);
+const excerpt = value => storySummary(value);
 const safeKey = value => typeof value === "string" && value && !["__proto__", "constructor", "prototype"].includes(value);
 
 export function storyMode(ctx) {
   const metadata = ctx?.chatMetadata;
-  if ((metadata?.story_branch_tree || metadata?.[MODE_KEY] === "single") && metadata?.[NATIVE_KEY]) throw Error("聊天同时含有两种剧情存档，请先恢复正确的存档。");
-  if (metadata?.story_branch_tree || metadata?.[MODE_KEY] === "single") return "single";
+  if ((metadata?.story_branch_plus || metadata?.[MODE_KEY] === "single") && metadata?.[NATIVE_KEY]) throw Error("聊天同时含有两种剧情存档，请先恢复正确的存档。");
+  if (metadata?.story_branch_plus || metadata?.[MODE_KEY] === "single") return "single";
   if (metadata?.[NATIVE_KEY]) return "native";
   return null;
 }
@@ -36,14 +46,14 @@ export function ensureNativeIdentities(messages) {
       const saved = message.swipe_info[index];
       const info = message.swipe_info[index] = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
       if (!info.extra || typeof info.extra !== "object" || Array.isArray(info.extra)) info.extra = {};
-      let variant = info.extra.story_branch_tree_variant_id;
+      let variant = info.extra.story_branch_plus_variant_id;
       if (typeof variant !== "string" || !variant || variants.has(variant)) variant = uuid();
-      info.extra.story_branch_tree_variant_id = variant;
+      info.extra.story_branch_plus_variant_id = variant;
       variants.add(variant);
     }
     setStoryMessageId(message, id);
-    const selected = message.swipe_info[message.swipe_id ?? 0]?.extra?.story_branch_tree_variant_id;
-    if (selected) message.extra.story_branch_tree_variant_id = selected;
+    const selected = message.swipe_info[message.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id;
+    if (selected) message.extra.story_branch_plus_variant_id = selected;
   }
 }
 
@@ -160,13 +170,13 @@ export class NativeStoryStorage {
     for (const id of Object.keys(value.route.replies ?? {})) tracked.add(id);
     const replies = Object.create(null);
     for (const message of ctx.chat) if (tracked.has(getStoryMessageId(message))) {
-      replies[getStoryMessageId(message)] = message.swipe_info?.[message.swipe_id ?? 0]?.extra?.story_branch_tree_variant_id ?? null;
+      replies[getStoryMessageId(message)] = message.swipe_info?.[message.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id ?? null;
     }
     const route = { ...value.route, endFloor: ctx.chat.length, endSummary: excerpt(ctx.chat.at(-1)?.mes), replies };
     const last = ctx.chat.at(-1);
     if (route.branchKind === "swipe" && route.forkFloor === ctx.chat.length && route.sourceMessageId === getStoryMessageId(last)) {
       route.sourceSwipeIndex = last.swipe_id ?? 0;
-      route.sourceVariantId = last.swipe_info?.[route.sourceSwipeIndex]?.extra?.story_branch_tree_variant_id ?? route.sourceVariantId;
+      route.sourceVariantId = last.swipe_info?.[route.sourceSwipeIndex]?.extra?.story_branch_plus_variant_id ?? route.sourceVariantId;
       route.forkSummary = excerpt(last.mes);
       if (route.autoTitle) route.title = `回复 ${route.sourceSwipeIndex + 1}`;
     }
@@ -239,7 +249,7 @@ export class NativeStoryStorage {
         if (!value || typeof value !== "object" || Array.isArray(value)) throw Error(`聊天「${nameOf(file.file_name)}」的来源信息读取失败。`);
         // Retain only association fields, not every chat's table pools or story text.
         file.chat_metadata = { main_chat: value.main_chat, [NATIVE_KEY]: value[NATIVE_KEY],
-          [MODE_KEY]: value[MODE_KEY], story_branch_tree: value.story_branch_tree ? true : undefined };
+          [MODE_KEY]: value[MODE_KEY], story_branch_plus: value.story_branch_plus ? true : undefined };
       }));
       check();
       onProgress(`已读取 ${Math.min(start + 4, missing.length)} / ${missing.length} 条聊天的来源信息`);
@@ -280,8 +290,8 @@ export class NativeStoryStorage {
       || typeof ctx.chat[index].swipes?.[swipeId] !== "string")) throw Error("重说回复不存在。");
     ensureNativeIdentities(ctx.chat);
     const message = ctx.chat[index];
-    const variantId = message.swipe_info?.[swipeId ?? message.swipe_id ?? 0]?.extra?.story_branch_tree_variant_id ?? null;
-    const sourceVariant = message.swipe_info?.[message.swipe_id ?? 0]?.extra?.story_branch_tree_variant_id ?? null;
+    const variantId = message.swipe_info?.[swipeId ?? message.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id ?? null;
+    const sourceVariant = message.swipe_info?.[message.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id ?? null;
     const refreshTarget = async () => {
       this.assertOwner(owner);
       const messages = structuredClone(ctx.chat.slice(0, index + 1));
@@ -316,6 +326,7 @@ export class NativeStoryStorage {
       this.assertOwner(owner);
       if (sourceVariant) metadata.route.replies = { ...metadata.route.replies, [getStoryMessageId(message)]: sourceVariant };
       this.syncCurrent();
+      const sharedUntil = markSharedImages(ctx);
       await ctx.saveChat();
       this.assertOwner(owner);
       created = await this.forkCore(index, swipeId === null ? {} : { swipeId }, route.id);
@@ -333,9 +344,10 @@ export class NativeStoryStorage {
       if (records.length !== index + 2 || records[index + 1]?.mes !== targetMessages[index].mes
         || (swipeId !== null && records[index + 1]?.swipe_id !== swipeId)) throw Error("当前酒馆没有正确保存指定的分叉回复，请更新酒馆后重试。");
       const childMetadata = records[0].chat_metadata;
-      if (childMetadata.story_branch_tree) throw Error("新分支意外携带单聊天存档，已停止操作。");
+      if (childMetadata.story_branch_plus) throw Error("新分支意外携带单聊天存档，已停止操作。");
       childMetadata[NATIVE_KEY] = { version: 1, storyId: metadata.storyId, rootRouteId: metadata.rootRouteId, storyTitle: metadata.storyTitle, route };
       Object.assign(childMetadata, overrides);
+      childMetadata[SHARED_IMAGES_KEY] = Math.max(Number(childMetadata[SHARED_IMAGES_KEY]) || 0, sharedUntil);
       delete childMetadata[MODE_KEY];
       await this.write(created, records, owner);
       this.assertOwner(owner);
@@ -390,7 +402,7 @@ export class NativeStoryStorage {
     const metadata = this.metadata();
     const message = ctx.chat[index];
     const id = getStoryMessageId(message);
-    const variant = message?.swipe_info?.[swipeId]?.extra?.story_branch_tree_variant_id;
+    const variant = message?.swipe_info?.[swipeId]?.extra?.story_branch_plus_variant_id;
     if (!variant) return [];
     return Object.values(this.catalog().routes).filter(entry => entry.storyId === metadata.storyId
       && entry.route.endFloor >= index + 1 && (entry.route.replies?.[id] === variant
@@ -426,7 +438,7 @@ export class NativeStoryStorage {
       const candidates = new Map();
       for (const file of files) {
         const metadata = file.chat_metadata?.[NATIVE_KEY];
-        if (!validMetadata(metadata) || file.chat_metadata?.story_branch_tree) continue;
+        if (!validMetadata(metadata) || file.chat_metadata?.story_branch_plus) continue;
         const group = candidates.get(metadata.route.id) ?? [];
         group.push({ ...structuredClone(metadata), chatName: nameOf(file.file_name) });
         candidates.set(metadata.route.id, group);
@@ -473,12 +485,12 @@ export class NativeStoryStorage {
       const results = await Promise.allSettled(batch.map(async item => {
         const metadata = item.file.chat_metadata ?? {}, native = metadata[NATIVE_KEY];
         const blocked = item.cycle ? "来源关联存在循环"
-          : metadata.story_branch_tree || metadata[MODE_KEY] === "single" ? "已使用单聊天模式"
+          : metadata.story_branch_plus || metadata[MODE_KEY] === "single" ? "已使用单聊天模式"
           : native && !validMetadata(native) ? "故事标记损坏" : "";
         if (blocked) return { item, blocked };
         const records = await this.read(item.name, owner); check();
         if (records.slice(1).some(message => typeof message?.mes !== "string")) throw Error("消息格式无效");
-        if (["main_chat", NATIVE_KEY, MODE_KEY, "story_branch_tree"].some(key => JSON.stringify(metadata[key]) !== JSON.stringify(records[0].chat_metadata[key]))) throw Error("来源关联在查找期间已改变，请重新查找");
+        if (["main_chat", NATIVE_KEY, MODE_KEY, "story_branch_plus"].some(key => JSON.stringify(metadata[key]) !== JSON.stringify(records[0].chat_metadata[key]))) throw Error("来源关联在查找期间已改变，请重新查找");
         return { item, digest: await legacyDigest(records), summary: summarizeLegacy(item.name === owner.chatName ? [records[0], ...owner.ctx.chat] : records, getStoryMessageId, uuid) };
       }));
       check();
@@ -647,7 +659,7 @@ export class NativeStoryStorage {
       if (records[0].chat_metadata[NATIVE_KEY]?.route.id !== entry.route.id) throw Error("路线文件身份已改变，导出停止。");
       chats.push({ name: entry.chatName, records });
     }
-    return { format: "story-branch-tree-native", version: 1, storyId, title: selected[0].storyTitle,
+    return { format: "story-branch-plus-native", version: 1, storyId, title: selected[0].storyTitle,
       view: structuredClone(this.catalog().views[storyId] ?? {}), chats };
   }
   async removeStory(storyId, leaveCurrent, expectedFiles = null) {
@@ -677,11 +689,11 @@ export class NativeStoryStorage {
   }
   async importStory(bundle, beforeOpen = () => {}) {
     const owner = this.owner();
-    if (bundle?.format !== "story-branch-tree-native" || bundle.version !== 1 || !Array.isArray(bundle.chats) || !bundle.chats.length) throw Error("请选择剧情分支树导出的原生故事文件。");
+    if (bundle?.format !== "story-branch-plus-native" || bundle.version !== 1 || !Array.isArray(bundle.chats) || !bundle.chats.length) throw Error("请选择剧情分支树Plus导出的原生故事文件。");
     const ids = new Map();
     for (const entry of bundle.chats) {
       const metadata = entry?.records?.[0]?.chat_metadata;
-      if (!Array.isArray(entry?.records) || !validMetadata(metadata?.[NATIVE_KEY]) || metadata.story_branch_tree || metadata[MODE_KEY] === "single"
+      if (!Array.isArray(entry?.records) || !validMetadata(metadata?.[NATIVE_KEY]) || metadata.story_branch_plus || metadata[MODE_KEY] === "single"
         || metadata[NATIVE_KEY].storyId !== bundle.storyId || entry.records.slice(1).some(message => typeof message?.mes !== "string")) throw Error("故事存档中的路线数据无效。");
       const id = metadata[NATIVE_KEY].route.id;
       if (ids.has(id)) throw Error("故事存档有重复路线身份。");

@@ -12,6 +12,7 @@ const coreStub = "data:text/javascript," + encodeURIComponent(
 );
 const enterStub = "data:text/javascript," + encodeURIComponent("export const shouldSendOnEnter = () => false;");
 const source = (await readFile(new URL("../index.js", import.meta.url), "utf8"))
+  .replace(/"\.\/modules\/(StoryText|SwipePreview|MergeBack|DateShift|TableV2Adapter)\.js(?:\?[^\"]*)?"/g, (_, name) => JSON.stringify(new URL(`../modules/${name}.js`, import.meta.url).href))
   .replace(/"\.\/modules\/UiSurface\.js(?:\?[^\"]*)?"/, JSON.stringify(new URL("../modules/UiSurface.js", import.meta.url).href))
   .replace(/"\.\/modules\/HostCompatibility\.js(?:\?[^\"]*)?"/, JSON.stringify(new URL("../modules/HostCompatibility.js", import.meta.url).href))
   .replace(/"\.\/modules\/RecentStories\.js(?:\?[^\"]*)?"/, JSON.stringify(new URL("../modules/RecentStories.js", import.meta.url).href))
@@ -78,7 +79,7 @@ function setup(t) {
   const target = new EventTarget();
   const ctx = {
     chatId: "test-chat", characterId: 0, chat: resolveStoryBranch(tree),
-    chatMetadata: { story_branch_tree: tree },
+    chatMetadata: { story_branch_plus: tree },
     updateChatMetadata(patch) { Object.assign(this.chatMetadata, patch); },
     saveMetadataDebounced() {}, clearChat: async () => {}, printMessages: async () => {},
     saveChat: async () => {}, eventTypes: { CHAT_LOADED: "chat-loaded" },
@@ -95,7 +96,7 @@ function setup(t) {
       else delete globalThis[key];
     }
   });
-  return { ctx, tree, target, api: globalThis.SillyTavernStoryBranchTree, makeId: () => `id-${++sequence}` };
+  return { ctx, tree, target, api: globalThis.SillyTavernStoryBranchPlus, makeId: () => `id-${++sequence}` };
 }
 
 test("reply API respects ownership, ordinary chats, target hooks and expired API references", async t => {
@@ -134,8 +135,8 @@ test("native public API exposes stable route identity without storing adapter sn
   extension.nativeStorage.saveView = () => { throw Error("memory notification must not save graph layout"); };
   t.after(() => { extension.nativeStorage.saveView = savedView; });
   api.notifyMemoryChanged("native-api");
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
-  assert.equal(ctx.chatMetadata.story_branch_tree_native.route.adapterStates, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus_native.route.adapterStates, undefined);
   assert.deepEqual(api.getRouteMetadata("native-api"), { notes: { value: 1 } });
   assert.equal(api.getRouteMessages("not-loaded"), null);
   const copy = api.getRouteMessages();
@@ -155,7 +156,7 @@ test("ordinary chat loading synchronizes its data without requiring a mounted tr
   t.after(() => { if (previous) Object.defineProperty(globalThis, "document", previous); else delete globalThis.document; });
   ctx.chat[0].mes = "加载后的正文";
   await extension.handleChatLoaded();
-  const tree = ctx.chatMetadata.story_branch_tree;
+  const tree = ctx.chatMetadata.story_branch_plus;
   assert.equal(resolveStoryBranch(tree)[0].mes, "加载后的正文");
 });
 
@@ -186,7 +187,7 @@ test("chat check failures block branch, layout and memory writes before mutation
   assert.match(extension.currentChatIssue().message, /adapter unavailable/);
   assert.throws(() => extension.syncLiveChat(), /adapter unavailable/);
   await assert.rejects(extension.forkFromMessage(0), /adapter unavailable/);
-  await assert.rejects(extension.saveCardPosition(ctx.chatMetadata.story_branch_tree.activeBranchId, { x: 1, y: 2 }), /adapter unavailable/);
+  await assert.rejects(extension.saveCardPosition(ctx.chatMetadata.story_branch_plus.activeBranchId, { x: 1, y: 2 }), /adapter unavailable/);
   let nativeCalls = 0;
   await assert.rejects(extension.runNative(async () => nativeCalls++), /adapter unavailable/);
   assert.equal(nativeCalls, 0);
@@ -205,7 +206,7 @@ test("a successful explicit chat check releases its error without weakening memo
   assert.equal(extension.currentChatIssue(), null);
   ctx.chat[0].mes = "recovered text";
   extension.syncLiveChat();
-  assert.equal(resolveStoryBranch(ctx.chatMetadata.story_branch_tree)[0].mes, "recovered text");
+  assert.equal(resolveStoryBranch(ctx.chatMetadata.story_branch_plus)[0].mes, "recovered text");
   extension.singleMemoryCompatibility.ensure = async () => { throw Error("branch preparation still required"); };
   await assert.rejects(extension.forkFromMessage(0), /branch preparation still required/);
 });
@@ -220,18 +221,18 @@ test("valid adapter registration can save its snapshots during the chat check", 
   ctx.chat[0].CheckMemory = "ready";
   await extension.handleChatLoaded();
   assert.equal(extension.currentChatIssue(), null);
-  assert.equal(resolveStoryBranch(ctx.chatMetadata.story_branch_tree)[0].CheckMemory, "ready");
+  assert.equal(resolveStoryBranch(ctx.chatMetadata.story_branch_plus)[0].CheckMemory, "ready");
 });
 
 test("mixed storage markers stay untouched and recover only after the conflict is removed", async t => {
   const { ctx } = chatCheckFixture(t);
   extension.singleMemoryCompatibility.ensure = async () => {};
-  ctx.chatMetadata.story_branch_tree_native = { fixture: "conflict" };
+  ctx.chatMetadata.story_branch_plus_native = { fixture: "conflict" };
   const before = JSON.stringify(ctx.chatMetadata);
   await extension.handleChatLoaded();
   assert.match(extension.currentChatIssue().message, /两种剧情存档/);
   assert.equal(JSON.stringify(ctx.chatMetadata), before);
-  delete ctx.chatMetadata.story_branch_tree_native;
+  delete ctx.chatMetadata.story_branch_plus_native;
   await extension.handleChatLoaded();
   assert.equal(extension.currentChatIssue(), null);
 });
@@ -239,7 +240,7 @@ test("mixed storage markers stay untouched and recover only after the conflict i
 test("invalid story data during synchronization blocks writes instead of dismissing the entry", async t => {
   const { ctx } = chatCheckFixture(t);
   extension.singleMemoryCompatibility.ensure = async () => {};
-  ctx.chatMetadata.story_branch_tree.version = 999;
+  ctx.chatMetadata.story_branch_plus.version = 999;
   const before = JSON.stringify({ chat: ctx.chat, metadata: ctx.chatMetadata });
   await extension.handleChatLoaded();
   assert.ok(extension.currentChatIssue());
@@ -273,7 +274,7 @@ test("viewing a library tree preserves the current route and rejects stale story
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   globalThis.document = { getElementById: () => null };
   t.after(() => { if (previous) Object.defineProperty(globalThis, "document", previous); else delete globalThis.document; });
-  ctx.chatMetadata = { story_branch_tree_native: { storyId: "current-story" } };
+  ctx.chatMetadata = { story_branch_plus_native: { storyId: "current-story" } };
   ctx.saveChat = async () => { throw Error("view must not save the current route"); };
   ctx.openCharacterChat = async () => { throw Error("view must not switch within the current story"); };
   const entry = { storyId: "current-story", routes: [{ chatName: ctx.chatId, updated: 1 }, { chatName: "newer", updated: 2 }] };
@@ -296,7 +297,7 @@ test("viewing another story opens its newest route and validates the loaded stor
   ctx.openCharacterChat = async chatName => {
     calls.push(["open", chatName]);
     ctx.chatId = chatName;
-    ctx.chatMetadata = { story_branch_tree_native: { version: 1, storyId: loadedStory, rootRouteId: "root", storyTitle: "Story",
+    ctx.chatMetadata = { story_branch_plus_native: { version: 1, storyId: loadedStory, rootRouteId: "root", storyTitle: "Story",
       route: { id: "root", parentBranchId: null, title: "主线", endFloor: ctx.chat.length, replies: {} } } };
     ctx.characterId = loadedCharacter;
   };
@@ -304,7 +305,7 @@ test("viewing another story opens its newest route and validates the loaded stor
   reset();
   await extension.openLibraryStoryTree(entry);
   assert.deepEqual(calls, [["save", "source"], ["open", "newest"]]);
-  assert.equal(ctx.chatMetadata.story_branch_tree_native.storyId, entry.storyId);
+  assert.equal(ctx.chatMetadata.story_branch_plus_native.storyId, entry.storyId);
   reset(); loadedStory = "replacement-story";
   await assert.rejects(extension.openLibraryStoryTree(entry), /故事记录已改变/);
   reset(); loadedStory = entry.storyId; loadedCharacter = 1;
@@ -336,7 +337,7 @@ for (const [name, args] of [
     const { ctx, api } = setup(t);
     ctx.chat[0].PluginMemory = { probe: "layout-memory", value: 1 };
     api.registerRouteAdapter({ id: "layout-memory", messageFields: ["PluginMemory"] });
-    const tree = ctx.chatMetadata.story_branch_tree;
+    const tree = ctx.chatMetadata.story_branch_plus;
     const savedMessages = JSON.stringify(tree.messages);
     const savedState = tree.branches[tree.activeBranchId].adapterStates;
     ctx.chat[0].mes = "等待原消息事件处理的编辑";
@@ -349,7 +350,7 @@ for (const [name, args] of [
     await extension[name](...args(tree.activeBranchId));
     assert.equal(copies, 0);
     assert.equal(saves, 1);
-    assert.equal(ctx.chatMetadata.story_branch_tree, tree);
+    assert.equal(ctx.chatMetadata.story_branch_plus, tree);
     assert.equal(JSON.stringify(tree.messages), savedMessages);
     assert.equal(tree.branches[tree.activeBranchId].adapterStates, savedState);
     assert.equal(ctx.chat[0].mes, "等待原消息事件处理的编辑");
@@ -364,7 +365,7 @@ test("reply identity checks only copy the requested floor, including legacy alia
     swipe_info: [{ extra: {} }, { extra: {} }, { extra: {} }] });
   const initial = extension.syncLiveChat();
   const sourceId = getStoryMessageId(ctx.chat[2]);
-  const mainVariant = ctx.chat[2].swipe_info[2].extra.story_branch_tree_variant_id;
+  const mainVariant = ctx.chat[2].swipe_info[2].extra.story_branch_plus_variant_id;
   const child = createStoryBranchFromSwipe(initial, sourceId, 0, undefined, makeId);
   delete child.branches[child.activeBranchId].sourceMessageId;
   const ignored = child.messages[getStoryMessageId(ctx.chat[0])];
@@ -381,7 +382,7 @@ test("reply identity checks only copy the requested floor, including legacy alia
 test("ranged reads copy only requested messages and fields, including archived routes", t => {
   const { ctx, tree, api, makeId } = setup(t);
   const child = createStoryBranch(tree, getStoryMessageId(ctx.chat[0]), undefined, makeId);
-  ctx.chatMetadata.story_branch_tree = child;
+  ctx.chatMetadata.story_branch_plus = child;
   const expected = [{ mes: "到达路口", extra: { memory: "旧摘要" } }];
   Object.defineProperty(ctx.chat[1], "expensive", { enumerable: true, get() { throw new Error("unselected live field read"); } });
   assert.deepEqual(api.getRouteMessages(tree.rootBranchId, { from: 0, to: 1, fields: ["mes", "extra.memory"] }), expected);
@@ -436,10 +437,10 @@ test("explicit memory notifications update only selected records while legacy ca
   const { ctx, api } = setup(t);
   ctx.chat[0].PluginMemory = { facts: "旧记忆" };
   api.registerRouteAdapter({ id: "explicit-memory", messageFields: ["PluginMemory"], snapshotMode: "explicit" });
-  const before = ctx.chatMetadata.story_branch_tree.branches[api.getActiveRoute().branchId].adapterStates["explicit-memory"].messages;
+  const before = ctx.chatMetadata.story_branch_plus.branches[api.getActiveRoute().branchId].adapterStates["explicit-memory"].messages;
   ctx.chat[0].PluginMemory = { facts: "新记忆" };
   api.notifyMemoryChanged("explicit-memory", { from: 0, to: 1 });
-  const after = ctx.chatMetadata.story_branch_tree.branches[api.getActiveRoute().branchId].adapterStates["explicit-memory"].messages;
+  const after = ctx.chatMetadata.story_branch_plus.branches[api.getActiveRoute().branchId].adapterStates["explicit-memory"].messages;
   assert.equal(after[getStoryMessageId(ctx.chat[0])].PluginMemory.facts, "新记忆");
   assert.equal(after[getStoryMessageId(ctx.chat[1])], before[getStoryMessageId(ctx.chat[1])]);
   ctx.chat[0].PluginMemory.facts = "未通知变动";
@@ -451,7 +452,7 @@ test("each adapter captures its fields once per sync without mutating the prior 
   const { ctx, api } = setup(t);
   ctx.chat[0].PluginMemory = { measurementTag: "capture-probe", value: 1 };
   api.registerRouteAdapter({ id: "automatic-memory", messageFields: ["PluginMemory"] });
-  const previous = ctx.chatMetadata.story_branch_tree;
+  const previous = ctx.chatMetadata.story_branch_plus;
   const saved = JSON.stringify(previous);
   const original = globalThis.structuredClone;
   let fieldCopies = 0;
@@ -478,7 +479,7 @@ test("swipe fork boundaries exclude the original reply and identify the selected
   assert.equal(fork.replyFloor, 3);
   assert.equal(fork.sourceSwipeIndex, 0);
   assert.equal(fork.sourceMessageId, getStoryMessageId(resolveStoryBranch(initial)[2]));
-  assert.equal(fork.sourceVariantId, initial.messages[fork.sourceMessageId].swipe_info[0].extra.story_branch_tree_variant_id);
+  assert.equal(fork.sourceVariantId, initial.messages[fork.sourceMessageId].swipe_info[0].extra.story_branch_plus_variant_id);
   assert.equal(api.getRouteMessages(initial.rootBranchId)[2].swipe_id, 2);
 });
 
@@ -503,7 +504,7 @@ test("scoped tasks allow appended floors, reject changed replies, and never surv
   delete options.from; delete options.to;
   assert.equal(scoped.isCurrent(), true);
   assert.equal(whole.isCurrent(), false);
-  ctx.chat[0].extra.story_branch_tree_variant_id = "new-reply";
+  ctx.chat[0].extra.story_branch_plus_variant_id = "new-reply";
   assert.equal(scoped.isCurrent(), false);
   extension.removePublicApi();
   assert.equal(scoped.signal.aborted, true);
@@ -523,7 +524,7 @@ test("providers reject duplicate ownership and stale or mismatched memory notifi
   assert.throws(() => api.notifyMemoryChanged("second", { task }), /不匹配/);
   task.finish();
   assert.throws(() => api.notifyMemoryChanged("first", { task }), /过期/);
-  assert.equal(ctx.chatMetadata.story_branch_tree.branches[api.getActiveRoute().branchId].adapterStates.first.messages[getStoryMessageId(ctx.chat[0])].OwnedMemory, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus.branches[api.getActiveRoute().branchId].adapterStates.first.messages[getStoryMessageId(ctx.chat[0])].OwnedMemory, undefined);
 });
 
 test("a memory commit invalidates competing tasks but keeps the writer valid through injection", t => {
@@ -553,7 +554,7 @@ test("route-only task guards do not traverse messages or copy chat content", t =
 test("failed registration rolls back snapshots and leaves the provider ID available", t => {
   const { ctx, tree, api, makeId } = setup(t);
   const child = createStoryBranch(tree, getStoryMessageId(ctx.chat[0]), undefined, makeId);
-  ctx.chatMetadata.story_branch_tree = child;
+  ctx.chatMetadata.story_branch_plus = child;
   ctx.chat.splice(0, ctx.chat.length, ...resolveStoryBranch(child));
   ctx.chat[0].BadMemory = () => {};
   assert.throws(() => api.registerRouteAdapter({ id: "failed-provider", messageFields: ["BadMemory"] }));
@@ -565,7 +566,7 @@ test("failed registration rolls back snapshots and leaves the provider ID availa
 
 test("new messages refresh branch buttons before a tree is initialized", t => {
   const { ctx } = setup(t);
-  delete ctx.chatMetadata.story_branch_tree;
+  delete ctx.chatMetadata.story_branch_plus;
   let scans = 0;
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
   globalThis.document = { getElementById: id => id === "chat"
@@ -576,7 +577,7 @@ test("new messages refresh branch buttons before a tree is initialized", t => {
   });
   extension.handleMessageChanged();
   assert.equal(scans, 1);
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
 });
 
 test("route queries read current messages without changing unsaved data or archived routes", t => {
@@ -612,7 +613,7 @@ test("route APIs reject unsupported chat contexts and unknown branches", t => {
   assert.equal(api.getActiveRoute(), null);
   assert.equal(api.getRouteMessages(), null);
   delete ctx.groupId;
-  delete ctx.chatMetadata.story_branch_tree;
+  delete ctx.chatMetadata.story_branch_plus;
   assert.equal(api.getActiveRoute(), null);
   assert.equal(api.getRouteMessages(), null);
   globalThis.SillyTavern = { getContext: () => null };
@@ -629,7 +630,7 @@ test("projection exposes the target route during rendering and correlates both s
     assert.deepEqual(api.getRouteMessages(), ctx.chat);
   };
   ctx.saveChat = async () => events.push("saved");
-  ctx.eventSource.emit = async (type, payload) => events.push({ type, detail: payload.detail.storyBranchTree });
+  ctx.eventSource.emit = async (type, payload) => events.push({ type, detail: payload.detail.storyBranchPlus });
   target.addEventListener(api.eventName, event => events.push({ type: "route-switch", detail: event.detail }));
   await extension.replaceActiveProjection(ctx, child);
   assert.equal(events[0], "saved");
@@ -673,11 +674,11 @@ test("a retained API reference becomes inactive after removal and remains inacti
   const { api } = setup(t);
   assert.ok(api.getActiveRoute());
   extension.removePublicApi();
-  assert.equal(globalThis.SillyTavernStoryBranchTree, undefined);
+  assert.equal(globalThis.SillyTavernStoryBranchPlus, undefined);
   assert.equal(api.getActiveRoute(), null);
   assert.equal(api.getRouteMessages(), null);
   extension.installPublicApi();
-  assert.ok(globalThis.SillyTavernStoryBranchTree.getActiveRoute());
+  assert.ok(globalThis.SillyTavernStoryBranchPlus.getActiveRoute());
   assert.equal(api.getActiveRoute(), null);
   assert.equal(api.getActiveRouteKey(), null);
 });
@@ -764,7 +765,7 @@ test("fork projection rollback does not change shared saved messages or the sour
   let renders = 0;
   ctx.printMessages = async () => { if (!renders++) throw Error("fork-render-failure"); };
   await assert.rejects(extension.replaceActiveProjection(ctx, child), /fork-render-failure/);
-  assert.equal(ctx.chatMetadata.story_branch_tree, source);
+  assert.equal(ctx.chatMetadata.story_branch_plus, source);
   assert.equal(JSON.stringify(source), saved);
   assert.equal(ctx.chat[0].PluginMemory.value, "prepared");
   assert.equal(ctx.chat[0].is_hidden, true);
@@ -777,12 +778,12 @@ test("chat changes during adapter preparation cannot overwrite the newly opened 
   api.registerRouteAdapter({ id: "slow-memory", messageFields: [], beforeSwitch: async () => {
     ctx.chatId = "other-chat"; ctx.characterId = 1;
     ctx.chat.splice(0, ctx.chat.length, ...resolveStoryBranch(other));
-    ctx.chatMetadata = { story_branch_tree: other };
+    ctx.chatMetadata = { story_branch_plus: other };
   } });
   const child = createStoryBranch(tree, getStoryMessageId(ctx.chat[0]), undefined, makeId);
   await assert.rejects(extension.replaceActiveProjection(ctx, child), /聊天已变化/);
   assert.equal(ctx.chat[0].mes, "另一条聊天");
-  assert.equal(ctx.chatMetadata.story_branch_tree.activeBranchId, other.activeBranchId);
+  assert.equal(ctx.chatMetadata.story_branch_plus.activeBranchId, other.activeBranchId);
 });
 
 test("chat changes during rendering do not receive old route data or rollback variables", async t => {
@@ -791,12 +792,12 @@ test("chat changes during rendering do not receive old route data or rollback va
   ctx.printMessages = async () => {
     ctx.chatId = "new-character-chat"; ctx.characterId = 2;
     ctx.chat.splice(0, ctx.chat.length, ...resolveStoryBranch(other));
-    ctx.chatMetadata = { story_branch_tree: other, variables: { newCharacter: true } };
+    ctx.chatMetadata = { story_branch_plus: other, variables: { newCharacter: true } };
   };
   const child = createStoryBranch(tree, getStoryMessageId(ctx.chat[0]), undefined, makeId);
   await assert.rejects(extension.replaceActiveProjection(ctx, child), /聊天已变化/);
   assert.equal(ctx.chat[0].mes, "新角色的聊天");
-  assert.equal(ctx.chatMetadata.story_branch_tree.activeBranchId, other.activeBranchId);
+  assert.equal(ctx.chatMetadata.story_branch_plus.activeBranchId, other.activeBranchId);
   assert.deepEqual(ctx.chatMetadata.variables, { newCharacter: true });
 });
 
@@ -805,12 +806,12 @@ test("late adapter registration pins existing ancestor memory before child edits
   ctx.chat[0].PluginMemory = { events: ["主线原记忆"] };
   const initial = syncActiveStoryBranch(tree, ctx.chat).tree;
   const child = createStoryBranch(initial, getStoryMessageId(ctx.chat[0]), undefined, makeId);
-  ctx.chatMetadata.story_branch_tree = child;
+  ctx.chatMetadata.story_branch_plus = child;
   ctx.chat.splice(0, ctx.chat.length, ...resolveStoryBranch(child));
   api.registerRouteAdapter({ id: "late-memory", messageFields: ["PluginMemory"] });
   ctx.chat[0].PluginMemory.events.push("子分支独立记忆");
   const updated = syncActiveStoryBranch(child, ctx.chat).tree;
-  ctx.chatMetadata.story_branch_tree = updated;
+  ctx.chatMetadata.story_branch_plus = updated;
   await extension.replaceActiveProjection(ctx, activateStoryBranch(updated, updated.rootBranchId));
   assert.deepEqual(ctx.chat[0].PluginMemory.events, ["主线原记忆"]);
   assert.deepEqual(api.getRouteMessages(child.activeBranchId)[0].PluginMemory.events, ["主线原记忆", "子分支独立记忆"]);
@@ -821,9 +822,9 @@ test("an adapter registered before opening a chat pins all existing routes on ch
   ctx.chat[0].PluginMemory = { events: ["主线原记忆"] };
   const initial = syncActiveStoryBranch(tree, ctx.chat).tree;
   const child = createStoryBranch(initial, getStoryMessageId(ctx.chat[0]), undefined, makeId);
-  delete ctx.chatMetadata.story_branch_tree;
+  delete ctx.chatMetadata.story_branch_plus;
   api.registerRouteAdapter({ id: "early-memory", messageFields: ["PluginMemory"] });
-  ctx.chatMetadata.story_branch_tree = child;
+  ctx.chatMetadata.story_branch_plus = child;
   ctx.chat.splice(0, ctx.chat.length, ...resolveStoryBranch(child));
   extension.syncLiveChat();
   ctx.chat[0].PluginMemory.events.push("子分支新记忆");
@@ -854,7 +855,7 @@ for (const swipe of [0, 1]) {
     const { ctx, api, makeId } = setup(t);
     ctx.chat.push({ is_user: false, mes: "回复0", swipe_id: 0, swipes: ["回复0", "回复1"],
       PluginMemory: "回复0旧记忆", swipe_info: [{ extra: {} }, { extra: {
-        story_branch_tree_swipe_message_fields: { PluginMemory: { present: true, value: "回复1记忆" } },
+        story_branch_plus_swipe_message_fields: { PluginMemory: { present: true, value: "回复1记忆" } },
       } }] });
     api.registerRouteAdapter({ id: "reply-memory", messageFields: ["PluginMemory"],
       beforeSwitch: () => { ctx.chat.at(-1).PluginMemory = "回复0刚保存"; },
@@ -875,7 +876,7 @@ test("metadata is restored before rendering, stays route-local, and survives JSO
   });
   assert.equal(api.capabilities.metadataSnapshots, true);
   assert.throws(() => api.registerRouteAdapter({ id: "other", metadataFields: ["sheets"] }), /重复/);
-  for (const field of ["variables", "story_branch_tree", "__proto__"]) {
+  for (const field of ["variables", "story_branch_plus", "__proto__"]) {
     assert.throws(() => api.registerRouteAdapter({ id: "unsafe", metadataFields: [field] }), /元数据/);
   }
   const initial = extension.syncLiveChat();
@@ -884,8 +885,8 @@ test("metadata is restored before rendering, stays route-local, and survives JSO
   await extension.replaceActiveProjection(ctx, child);
   ctx.chatMetadata.sheets[0].value = "child-only";
   api.notifyMemoryChanged("metadata-memory");
-  const restored = JSON.parse(JSON.stringify(ctx.chatMetadata.story_branch_tree));
-  ctx.chatMetadata.story_branch_tree = restored;
+  const restored = JSON.parse(JSON.stringify(ctx.chatMetadata.story_branch_plus));
+  ctx.chatMetadata.story_branch_plus = restored;
   ctx.printMessages = async () => assert.equal(ctx.chatMetadata.sheets[0].value, "root");
   await extension.replaceActiveProjection(ctx, activateStoryBranch(restored, restored.rootBranchId));
   assert.deepEqual(ctx.chatMetadata.unrelated, { value: "untouched" });
@@ -913,11 +914,11 @@ test("explicit metadata snapshots do not recopy the cell pool on ordinary chat s
   const { ctx, api } = setup(t);
   ctx.chatMetadata.sheets = [{ measurement: "pool" }];
   api.registerRouteAdapter({ id: "metadata-memory", metadataFields: ["sheets"], snapshotMode: "explicit" });
-  const saved = ctx.chatMetadata.story_branch_tree.branches[api.getActiveRoute().branchId].adapterStates["metadata-memory"].metadata;
+  const saved = ctx.chatMetadata.story_branch_plus.branches[api.getActiveRoute().branchId].adapterStates["metadata-memory"].metadata;
   ctx.chatMetadata.sheets.push({ measurement: "unsaved" });
   extension.syncLiveChat();
   assert.equal(api.getRouteMetadata("metadata-memory").sheets.length, 1);
-  assert.equal(ctx.chatMetadata.story_branch_tree.branches[api.getActiveRoute().branchId].adapterStates["metadata-memory"].metadata, saved);
+  assert.equal(ctx.chatMetadata.story_branch_plus.branches[api.getActiveRoute().branchId].adapterStates["metadata-memory"].metadata, saved);
   api.notifyMemoryChanged("metadata-memory", { from: 0, to: 0 });
   assert.equal(api.getRouteMetadata("metadata-memory").sheets.length, 2);
 });
@@ -934,7 +935,7 @@ test("an adapter restore failure blocks sends and can retry the same route", asy
   extension.handlePendingSend(event);
   assert.equal(prevented, 1);
   fails = false;
-  await extension.replaceActiveProjection(ctx, ctx.chatMetadata.story_branch_tree);
+  await extension.replaceActiveProjection(ctx, ctx.chatMetadata.story_branch_plus);
   prevented = 0;
   extension.handlePendingSend(event);
   assert.equal(prevented, 0);
@@ -1001,9 +1002,9 @@ test("a disabled provider's saved metadata still follows existing routes", async
   ctx.chatMetadata.sheets = ["child"];
   api.notifyMemoryChanged("metadata-memory");
   dispose();
-  await extension.replaceActiveProjection(ctx, activateStoryBranch(ctx.chatMetadata.story_branch_tree, initial.rootBranchId));
+  await extension.replaceActiveProjection(ctx, activateStoryBranch(ctx.chatMetadata.story_branch_plus, initial.rootBranchId));
   assert.deepEqual(ctx.chatMetadata.sheets, ["root"]);
-  await extension.replaceActiveProjection(ctx, activateStoryBranch(ctx.chatMetadata.story_branch_tree, child.activeBranchId));
+  await extension.replaceActiveProjection(ctx, activateStoryBranch(ctx.chatMetadata.story_branch_plus, child.activeBranchId));
   assert.deepEqual(ctx.chatMetadata.sheets, ["child"]);
 });
 
@@ -1065,7 +1066,7 @@ async function entryFixture(t) {
   const tree = createStoryTree([{ is_user: false, mes: "fixture" }], () => `entry-${++id}`);
   const ctx = {
     chatId: "entry-chat", characterId: 0, chat: resolveStoryBranch(tree),
-    chatMetadata: { story_branch_tree: tree }, extensionSettings: {},
+    chatMetadata: { story_branch_plus: tree }, extensionSettings: {},
     eventTypes: { CHAT_LOADED: "chat-loaded" },
     eventSource: {
       on(name, handler) { if (!subscriptions.has(name)) subscriptions.set(name, new Set()); subscriptions.get(name).add(handler); },
@@ -1093,16 +1094,16 @@ async function entryFixture(t) {
 test("DOM-ready startup without hooks installs one entry and synchronizes once without loading the window", async t => {
   const { app, doc, menu, calls, subscriptions } = await entryFixture(t);
   await Promise.all([app.bootstrap(), app.activate(), app.bootstrap()]);
-  assert.ok(doc.getElementById("story-branch-tree-launcher"));
+  assert.ok(doc.getElementById("story-branch-plus-launcher"));
   assert.equal(menu.children.length, 1);
   assert.equal(calls.templates, 0);
   assert.equal(calls.writes, 1);
   assert.equal(subscriptions.get("chat-loaded").size, 1);
-  assert.ok(globalThis.SillyTavernStoryBranchTree);
+  assert.ok(globalThis.SillyTavernStoryBranchPlus);
   app.disable();
   assert.equal(menu.children.length, 0);
   assert.equal(subscriptions.get("chat-loaded").size, 0);
-  assert.equal(globalThis.SillyTavernStoryBranchTree, undefined);
+  assert.equal(globalThis.SillyTavernStoryBranchPlus, undefined);
 });
 
 test("automatic startup respects the installed extension's disabled setting, while explicit activation can enable it", async t => {
@@ -1121,18 +1122,18 @@ test("a delayed DOM-ready callback cannot revive an explicitly disabled extensio
   app.disable();
   await app.bootstrap();
   assert.equal(menu.children.length, 0);
-  assert.equal(globalThis.SillyTavernStoryBranchTree, undefined);
+  assert.equal(globalThis.SillyTavernStoryBranchPlus, undefined);
 });
 
 test("failed window loading retains its entry, runtime API and protection events for an explicit retry", async t => {
   const { app, doc, calls, subscriptions } = await entryFixture(t);
   await app.activate();
-  const api = globalThis.SillyTavernStoryBranchTree;
+  const api = globalThis.SillyTavernStoryBranchPlus;
   for (let i = 0; i < 2; i++) {
     await assert.rejects(app.ensureUi(), /template unavailable.*菜单入口已保留/);
-    assert.ok(doc.getElementById("story-branch-tree-launcher"));
-    assert.equal(doc.getElementById("story-branch-tree-launcher").getAttribute("aria-busy"), undefined);
-    assert.equal(globalThis.SillyTavernStoryBranchTree, api);
+    assert.ok(doc.getElementById("story-branch-plus-launcher"));
+    assert.equal(doc.getElementById("story-branch-plus-launcher").getAttribute("aria-busy"), undefined);
+    assert.equal(globalThis.SillyTavernStoryBranchPlus, api);
     assert.equal(subscriptions.get("chat-loaded").size, 1);
   }
   assert.equal(calls.templates, 2);
@@ -1147,7 +1148,7 @@ test("concurrent first opens share one window load and never run their actions o
   const results = Promise.allSettled([app.useUi(() => actions++), app.useUi(() => actions++)]);
   await Promise.resolve();
   assert.equal(loads, 1);
-  assert.equal(doc.getElementById("story-branch-tree-launcher").getAttribute("aria-busy"), "true");
+  assert.equal(doc.getElementById("story-branch-plus-launcher").getAttribute("aria-busy"), "true");
   rejectLoad(Error("not found"));
   assert.ok((await results).every(result => result.status === "rejected"));
   assert.equal(actions, 0);
@@ -1162,13 +1163,13 @@ test("a late failed window load cannot remove a newly enabled runtime or run the
   await Promise.resolve();
   app.disable();
   await app.activate();
-  const api = globalThis.SillyTavernStoryBranchTree;
+  const api = globalThis.SillyTavernStoryBranchPlus;
   rejectLoad(Error("old load failure"));
   await pending;
   assert.equal(actions, 0);
-  assert.ok(doc.getElementById("story-branch-tree-launcher"));
+  assert.ok(doc.getElementById("story-branch-plus-launcher"));
   assert.equal(subscriptions.get("chat-loaded").size, 1);
-  assert.equal(globalThis.SillyTavernStoryBranchTree, api);
+  assert.equal(globalThis.SillyTavernStoryBranchPlus, api);
 });
 
 test("disabling before a queued window load starts avoids its request entirely", async t => {
@@ -1188,6 +1189,6 @@ test("a runtime installation failure still removes the launcher and unfinished r
   ctx.eventSource.on = () => { throw Error("host event API unavailable"); };
   await app.activate();
   assert.equal(menu.children.length, 0);
-  assert.equal(globalThis.SillyTavernStoryBranchTree, undefined);
+  assert.equal(globalThis.SillyTavernStoryBranchPlus, undefined);
   assert.equal(calls.templates, 0);
 });

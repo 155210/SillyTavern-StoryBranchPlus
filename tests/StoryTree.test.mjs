@@ -220,7 +220,7 @@ test("keeps a fork snapshot stable if the source swipe list changes later", () =
 
   assert.equal(resolveStoryBranch(changedSource, branch.activeBranchId)[0].mes, "第二版");
   assert.equal(resolveStoryBranch(changedSource, branch.activeBranchId)[0].send_date, "two");
-  assert.equal(resolveStoryBranch(changedSource, branch.activeBranchId)[0].extra.story_branch_tree_message_id, forkId);
+  assert.equal(resolveStoryBranch(changedSource, branch.activeBranchId)[0].extra.story_branch_plus_message_id, forkId);
 });
 
 test("returns to reply 1 after branching from the displayed reply 3", () => {
@@ -336,7 +336,7 @@ test("still rejects deletion of a shared fork point", () => {
 });
 
 test("assigns unique message IDs when copied/imported data contains duplicate extension fields", () => {
-  const chat = [message("A", { extra: { story_branch_tree_message_id: "same" } }), message("B", { extra: { story_branch_tree_message_id: "same" } })];
+  const chat = [message("A", { extra: { story_branch_plus_message_id: "same" } }), message("B", { extra: { story_branch_plus_message_id: "same" } })];
   createStoryTree(chat, ids());
   assert.notEqual(getStoryMessageId(chat[0]), getStoryMessageId(chat[1]));
 });

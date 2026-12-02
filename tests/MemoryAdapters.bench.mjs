@@ -24,8 +24,8 @@ async function workload(version, mode, size) {
   const matrix = table => Array.from({ length: 8 }, (_, row) => Array.from({ length: 6 }, (_, col) => `cell-${table}-${row}-${col}`));
   const chat = Array.from({ length: config.floors }, (_, i) => ({
     mes: `剧情${i}:` + "测试正文".repeat(100), is_user: false, swipe_id: 0, swipes: [`剧情${i}:` + "测试正文".repeat(100)],
-    extra: { story_branch_tree_message_id: `m-${i}`, story_branch_tree_variant_id: `v-${i}` },
-    swipe_info: [{ extra: { story_branch_tree_message_id: `m-${i}`, story_branch_tree_variant_id: `v-${i}` } }],
+    extra: { story_branch_plus_message_id: `m-${i}`, story_branch_plus_variant_id: `v-${i}` },
+    swipe_info: [{ extra: { story_branch_plus_message_id: `m-${i}`, story_branch_plus_variant_id: `v-${i}` } }],
     hash_sheets: Object.fromEntries(Array.from({ length: config.tables }, (_, t) => [`s-${t}`, matrix(t)])),
     uid: `uid-${i}`, two_step_links: { [`uid-${i}_0`]: [`uid-${i}_0`] },
   }));
@@ -34,7 +34,7 @@ async function workload(version, mode, size) {
     const state = tree.createStoryTree(chat, () => "root");
     for (let i = 1; i < config.routes; i++) state.branches[`r-${i}`] = { id: `r-${i}`, title: `分支${i}`, createdAt: i,
       parentBranchId: "root", forkMessageId: "m-10", branchKind: "continuation", forkSnapshot: structuredClone(chat[10]), messageIds: [], memoryState: {} };
-    const ctx = { characterId: 0, chatId: "benchmark", chat, chatMetadata: { story_branch_tree: state },
+    const ctx = { characterId: 0, chatId: "benchmark", chat, chatMetadata: { story_branch_plus: state },
       updateChatMetadata(patch) { Object.assign(this.chatMetadata, patch); }, saveMetadataDebounced() {},
       eventTypes: { CHARACTER_MESSAGE_RENDERED: "rendered" }, eventSource: { events: { rendered: [] } } };
     function onMessageReceived() { const TableTwoStepSummary = 0, handleEditStrInMessage = 0; }
@@ -55,7 +55,7 @@ async function workload(version, mode, size) {
       .replace('"../../../RossAscends-mods.js"', JSON.stringify(dataModule("export const shouldSendOnEnter=()=>false;")));
     const extension = await import(dataModule(source + '\nexport { installPublicApi, removePublicApi, syncLiveChat, singleMemoryCompatibility };' + `\n// fixture ${fixtureId}`));
     extension.installPublicApi(); await extension.singleMemoryCompatibility.ensure();
-    const originalInactive = hash(Object.entries(ctx.chatMetadata.story_branch_tree.branches).filter(([id]) => id !== "root"));
+    const originalInactive = hash(Object.entries(ctx.chatMetadata.story_branch_plus.branches).filter(([id]) => id !== "root"));
     return {
       run() {
         chat.at(-1).hash_sheets["s-0"][1][1] = "changed";
@@ -64,10 +64,10 @@ async function workload(version, mode, size) {
         for (let i = 0; i < 3; i++) extension.syncLiveChat();
       },
       digest() {
-        const savedTree = ctx.chatMetadata.story_branch_tree;
+        const savedTree = ctx.chatMetadata.story_branch_plus;
         assert.equal(hash(Object.entries(savedTree.branches).filter(([id]) => id !== "root")), originalInactive);
         assert.equal(savedTree.branches.root.adapterStates["muyoo-memory-v1"].messages[`m-${config.floors - 1}`].hash_sheets["s-0"][1][1], "changed");
-        assert.equal(chat.at(-1).swipe_info[0].extra.story_branch_tree_swipe_message_fields.hash_sheets.value["s-0"][1][1], "changed");
+        assert.equal(chat.at(-1).swipe_info[0].extra.story_branch_plus_swipe_message_fields.hash_sheets.value["s-0"][1][1], "changed");
         return hash([savedTree, chat]);
       }, counts: () => ({ floors: config.floors, routes: config.routes }),
       dispose: () => extension.removePublicApi(),

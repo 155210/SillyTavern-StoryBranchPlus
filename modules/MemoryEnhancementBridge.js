@@ -1,9 +1,9 @@
-import { memoryValuesEqual } from "./MemoryState.js?v=0.1.75";
+import { memoryValuesEqual } from "./MemoryState.js?v=0.2.0";
 
 // Compatibility is deliberately limited to the inspected 2.2.19 storage contract.
 export const MEMORY_ENHANCEMENT_ID = "st-memory-enhancement-2";
-export const SCHEMA_FIELD = "story_branch_tree_memory_enhancement_schema";
-export const SCHEMA_STORE = "story_branch_tree_memory_enhancement";
+export const SCHEMA_FIELD = "story_branch_plus_memory_enhancement_schema";
+export const SCHEMA_STORE = "story_branch_plus_memory_enhancement";
 const FIELDS = ["hash_sheets", "tableEditMatches", SCHEMA_FIELD];
 const SCHEMA_KEYS = ["uid", "name", "domain", "type", "enable", "required", "tochat", "triggerSend", "triggerSendDeep", "config", "template"];
 const copy = value => structuredClone(value);

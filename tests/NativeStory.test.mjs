@@ -142,7 +142,7 @@ test("TT lists without metadata discover relatives using bounded header reads, n
   assert.equal(f.calls.filter(call => call.path === "/api/chats/get").length, 4);
   assert.deepEqual(f.files, before);
   await f.storage.adoptLegacyStory(plan, plan.rows.map(row => row.chatName));
-  f.ctx.extensionSettings.storyBranchTreeCatalog = { version: 1, characters: {} };
+  f.ctx.extensionSettings.storyBranchPlusCatalog = { version: 1, characters: {} };
   const headerCount = tt.count();
   await f.storage.listStories();
   assert.equal(tt.count(), headerCount, "normal lists do not scan headers");
@@ -345,7 +345,7 @@ test("native initialization is fixed per story and does not embed a single-chat 
   assert.equal(storyMode(ctx), null);
   await storage.initialize();
   assert.equal(storyMode(ctx), "native");
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
   assert.equal(files.size, 1);
   assert.equal(nativeRows(storage.view()).length, 1);
   assert.equal(storage.view().branches[storage.view().activeBranchId].endFloor, 3);
@@ -356,10 +356,10 @@ test("native initialization is fixed per story and does not embed a single-chat 
 
 test("existing single-chat stories never enter native storage", async t => {
   const { ctx, storage } = setup(t);
-  ctx.chatMetadata.story_branch_tree = { version: 1 };
+  ctx.chatMetadata.story_branch_plus = { version: 1 };
   assert.equal(storyMode(ctx), "single");
   await assert.rejects(storage.initialize(), /不能混用/);
-  assert.deepEqual(ctx.chatMetadata.story_branch_tree, { version: 1 });
+  assert.deepEqual(ctx.chatMetadata.story_branch_plus, { version: 1 });
 });
 
 test("historical reply forks notify native swipe listeners in the child before completion", async t => {
@@ -412,7 +412,7 @@ test("native fork uses core branching, repairs only the new file, and switches b
   assert.equal(ctx.chat.length, 2);
   assert.equal(JSON.stringify(files.get("main").slice(1)), original);
   assert.equal(calls.filter(call => call.path === "core:createBranch").length, 1);
-  assert.equal(ctx.chatMetadata.story_branch_tree, undefined);
+  assert.equal(ctx.chatMetadata.story_branch_plus, undefined);
   await storage.switchRoute(rootId);
   assert.equal(ctx.chatId, "main");
   assert.equal(ctx.chat.at(-1).mes, "A 后续");
@@ -583,14 +583,14 @@ test("invalid bundle is rejected before any file is written", async t => {
 });
 
 test("missing or duplicate reply identities are repaired and remain attached when a reply is selected", () => {
-  const messages = [{ mes: "B", swipes: ["A", "B"], swipe_id: 1, swipe_info: [null, { extra: { story_branch_tree_variant_id: "old" } }] }];
+  const messages = [{ mes: "B", swipes: ["A", "B"], swipe_id: 1, swipe_info: [null, { extra: { story_branch_plus_variant_id: "old" } }] }];
   ensureNativeIdentities(messages);
   const id = getStoryMessageId(messages[0]);
   assert.ok(id);
-  assert.equal(messages[0].swipe_info[0].extra.story_branch_tree_message_id, id);
-  assert.equal(messages[0].swipe_info[1].extra.story_branch_tree_variant_id, "old");
-  assert.equal(messages[0].extra.story_branch_tree_variant_id, "old");
-  assert.notEqual(messages[0].swipe_info[0].extra.story_branch_tree_variant_id, "old");
+  assert.equal(messages[0].swipe_info[0].extra.story_branch_plus_message_id, id);
+  assert.equal(messages[0].swipe_info[1].extra.story_branch_plus_variant_id, "old");
+  assert.equal(messages[0].extra.story_branch_plus_variant_id, "old");
+  assert.notEqual(messages[0].swipe_info[0].extra.story_branch_plus_variant_id, "old");
 });
 
 test("unsupported historical swipe selection stops before creating a native file", async t => {
