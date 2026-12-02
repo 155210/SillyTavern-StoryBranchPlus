@@ -12,7 +12,7 @@
 安装地址：
 
 ```text
-https://github.com/155210/SillyTavern-StoryBranchTree
+https://github.com/155210/SillyTavern-StoryBranchPlus
 ```
 
 ---
