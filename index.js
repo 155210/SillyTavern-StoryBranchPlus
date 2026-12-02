@@ -29,6 +29,7 @@ import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from 
 import { installRecentStories } from "./modules/RecentStories.js?v=0.2.0";
 import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.0";
 import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.0";
+import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.0";
 import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.0";
 import * as tavernCore from "../../../../script.js";
 import { shouldSendOnEnter } from "../../../RossAscends-mods.js";
@@ -112,6 +113,32 @@ const nativeStorage = new NativeStoryStorage(context, {
   prepare: prepareNativeChange,
   complete: completeNativeChange,
   aborted: abortNativeChange,
+});
+const swipePreview = createSwipePreview({
+  getContext: context,
+  selectSwipe: (message, index) => host.selectSwipe(message, index),
+  isBusy: () => state.busy || isGenerating(),
+  toast,
+  storyKind: () => { try { return storyMode(context()); } catch { return "single"; } },
+  routesForSwipe: (index, swipeId) => {
+    try {
+      if (storyMode(context()) !== "native") return [];
+      const current = nativeStorage.metadata()?.route?.id;
+      return nativeStorage.replyRoutes(index, swipeId).filter(entry => entry.route.id !== current).map(entry => entry.route.title);
+    } catch { return []; }
+  },
+  branchFromSwipe: async (index, swipeId) => {
+    const ctx = context();
+    if (storyMode(ctx)) return forkFromSwipe(index, swipeId);
+    if (!isSoloChat(ctx)) throw Error("只支持单人角色聊天。");
+    if (host.legacy()) throw Error("当前酒馆版本不能从指定回复开分支，请更新酒馆。");
+    const name = await (await import("../../../bookmarks.js")).createBranch(index, { swipeId });
+    if (!name) throw Error("酒馆未返回新分支名称。");
+    await context().openCharacterChat(name);
+    toast("success", `已从 #${index} 楼回复 ${swipeId + 1} 创建分支「${name}」。`);
+  },
+  afterChange: () => { try { if (storyMode(context()) === "native") nativeStorage.syncCurrent(); } catch {} refreshUi(); },
+  loadRegex: async () => { try { return await import("../../regex/engine.js"); } catch { return null; } },
 });
 const view = { x: 48, y: 48, scale: 1, needsFit: true, dragging: false, pointerId: null, startX: 0, startY: 0, originX: 0, originY: 0 };
 
@@ -2129,6 +2156,7 @@ function renderForkButtons() {
 
 function refreshUi({ chatButtons = true } = {}) {
   if (!extensionEnabled) return;
+  try { swipePreview.decorate(); } catch (error) { console.warn("[StoryBranchPlus] swipe preview buttons", error); }
   if (!uiDocument().getElementById("story-branch-plus")?.hidden) renderTree();
   if (chatButtons) {
     try { renderForkButtons(); }
@@ -2821,7 +2849,10 @@ function installEvents(ctx) {
   });
   bindEvent(eventSource, types.CHAT_CHANGED, handleChatLoaded);
   bindEvent(eventSource, types.CHAT_LOADED, handleChatLoaded);
-  bindEvent(eventSource, types.MORE_MESSAGES_LOADED, () => { if (!state.busy) renderForkButtons(); });
+  bindEvent(eventSource, types.MORE_MESSAGES_LOADED, () => { if (!state.busy) renderForkButtons(); swipePreview.decorate(); });
+  for (const key of ["CHARACTER_MESSAGE_RENDERED", "MESSAGE_SWIPED", "GENERATION_ENDED"]) {
+    bindEvent(eventSource, types[key], () => queueMicrotask(() => { try { swipePreview.decorate(); } catch {} }));
+  }
   bindEvent(eventSource, types.GENERATION_ENDED, handleMessageChanged);
   bindEvent(eventSource, types.GENERATION_STOPPED, handleMessageChanged);
 }
@@ -3571,6 +3602,7 @@ export async function activate() {
       installEvents(ctx);
       installPublicApi();
       disposeRecentStories = installRecentStories({ getContext: context });
+      swipePreview.install();
       runtimeReady = true;
       await handleChatLoaded();
       if (runtimeActivation === attempt && extensionEnabled) console.info("[StoryBranchPlus] Ready");
@@ -3684,6 +3716,7 @@ export function disable() {
   menuObserver = null;
   disposeRecentStories?.();
   disposeRecentStories = null;
+  swipePreview.dispose();
   nativeStorage.epoch++;
   for (const [source, eventName, handler] of eventHandlers.splice(0)) {
     source.removeListener(eventName, handler);
