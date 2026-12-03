@@ -21,18 +21,18 @@ import {
   resolveStoryBranch,
   syncActiveStoryBranch,
   validateStoryTree as validateSingleStoryTree,
-} from "./modules/StoryTree.js?v=0.2.0";
-import { captureMemoryState } from "./modules/MemoryState.js?v=0.2.0";
-import { installMemoryEnhancementBridge } from "./modules/MemoryEnhancementBridge.js?v=0.2.0";
-import { createMuyooMemoryCompatibility, muyooSheetsAtMessages } from "./modules/MuyooMemory.js?v=0.2.0";
-import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from "./modules/NativeStory.js?v=0.2.0";
-import { installRecentStories } from "./modules/RecentStories.js?v=0.2.0";
-import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.0";
-import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.0";
-import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.0";
-import { connectTableV2 } from "./modules/TableV2Adapter.js?v=0.2.0";
-import { shiftText, lastHeaderDate, dayNumber } from "./modules/DateShift.js?v=0.2.0";
-import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.0";
+} from "./modules/StoryTree.js?v=0.2.1";
+import { captureMemoryState } from "./modules/MemoryState.js?v=0.2.1";
+import { installMemoryEnhancementBridge } from "./modules/MemoryEnhancementBridge.js?v=0.2.1";
+import { createMuyooMemoryCompatibility, muyooSheetsAtMessages } from "./modules/MuyooMemory.js?v=0.2.1";
+import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from "./modules/NativeStory.js?v=0.2.1";
+import { installRecentStories } from "./modules/RecentStories.js?v=0.2.1";
+import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.1";
+import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.1";
+import { createSwipePreview } from "./modules/SwipePreview.js?v=0.2.1";
+import { connectTableV2 } from "./modules/TableV2Adapter.js?v=0.2.1";
+import { shiftText, lastHeaderDate, dayNumber } from "./modules/DateShift.js?v=0.2.1";
+import { createUiSurface, dismissOnBackdrop } from "./modules/UiSurface.js?v=0.2.1";
 import * as tavernCore from "../../../../script.js";
 import { shouldSendOnEnter } from "../../../RossAscends-mods.js";
 
@@ -53,7 +53,7 @@ const BRANCH_CHANGED_EVENT = "story-branch-plus:changed";
 const PUBLIC_API_KEY = "SillyTavernStoryBranchPlus";
 const API_READY_EVENT = "story-branch-plus:ready";
 const CHAT_READ_ONLY_ACTIONS = new Set(["close-tree", "back-to-tree", "story-library", "story-help", "library-original", "retry-chat",
-  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "toggle-history-arrows", "zoom-in", "zoom-out", "toggle-hidden", "zoom-reset", "toggle-view", "legacy-cancel"]);
+  "confirm-cancel", "note-cancel", "close-floor-detail", "toggle-appearance", "toggle-history-arrows", "cycle-summary-length", "zoom-in", "zoom-out", "toggle-hidden", "zoom-reset", "toggle-view", "legacy-cancel"]);
 const routeAdapters = new Map();
 const memoryTasks = new Set();
 let memoryTaskEpoch = 0;
@@ -1149,13 +1149,16 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
       const tail = branchEnds.get(branchId);
       const tailSummary = tail?.summary || "无摘要";
       const excerpt = Array.from(tailSummary);
-      const tailText = excerpt.length > 38 ? `${excerpt.slice(0, 37).join("")}…` : tailSummary;
-      const line1 = Array.from(tailText).slice(0, 19).join("");
-      const line2 = Array.from(tailText).slice(19).join("");
+      const limit = summaryLength();
+      const tailText = excerpt.length > limit ? `${excerpt.slice(0, limit - 1).join("")}…` : tailSummary;
+      const tailChars = Array.from(tailText);
+      const tailLines = [];
+      for (let start = 0; start < tailChars.length || !tailLines.length; start += 19) tailLines.push(tailChars.slice(start, start + 19).join(""));
+      const tailHeight = 38 + tailLines.length * 16;
       const centerX = leaf.x + pointSize / 2;
       const tailWidth = 220;
       const textX = centerX - tailWidth / 2 + 13;
-      lanes.push(`<g class="story-branch-plus__compact-tail" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="70" rx="11" /><text x="${textX}" y="${leaf.y + 54}"><tspan class="story-branch-plus__compact-tail-floor" data-text-width="194">终点 · 第 ${tail?.floor ?? "—"} 楼</tspan><tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="18">${escapeHtml(line1)}</tspan><tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="16">${escapeHtml(line2)}</tspan></text><title>点击查看末楼内容，触屏长按拖动</title></g>`);
+      lanes.push(`<g class="story-branch-plus__compact-tail" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="${tailHeight}" rx="11" /><text x="${textX}" y="${leaf.y + 54}"><tspan class="story-branch-plus__compact-tail-floor" data-text-width="194">终点 · 第 ${tail?.floor ?? "—"} 楼</tspan>${tailLines.map((line, index) => `<tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="${index ? 16 : 18}">${escapeHtml(line)}</tspan>`).join("")}</text><title>点击查看末楼内容，触屏长按拖动</title></g>`);
     }
     return lanes.join("");
   };
@@ -1193,7 +1196,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
   const minX = Math.min(0, ...Array.from(points.values(), (point) => point.x), ...Array.from(leaves.values(), (point) => point.x - 82));
   const minY = Math.min(0, ...allPoints.map((point) => point.y - pointSize / 2));
   const maxX = Math.max(canvas.clientWidth, ...[...points.values(), ...leaves.values()].map((point) => point.x + 220)) + 24;
-  const maxY = Math.max(canvas.clientHeight, ...[...points.values()].map((point) => point.y + pointSize), ...[...leaves.values()].map((point) => point.y + 120)) + 24;
+  const maxY = Math.max(canvas.clientHeight, ...[...points.values()].map((point) => point.y + pointSize), ...[...leaves.values()].map((point) => point.y + 60 + 16 * Math.ceil(summaryLength() / 19))) + 24;
   const hubs = groups.map((group) => {
     const position = points.get(group.id);
     if (!position) return "";
@@ -1215,7 +1218,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
     renderedLayout.minX = Math.min(0, ...Array.from(points.values(), (point) => point.x), ...Array.from(leaves.values(), (point) => point.x - 82));
     renderedLayout.minY = Math.min(0, ...nodes.map((point) => point.y - pointSize / 2));
     renderedLayout.maxX = Math.max(canvas.clientWidth, ...nodes.map((point) => point.x + 220)) + 24;
-    renderedLayout.maxY = Math.max(canvas.clientHeight, ...Array.from(points.values(), (point) => point.y + pointSize), ...Array.from(leaves.values(), (point) => point.y + 120)) + 24;
+    renderedLayout.maxY = Math.max(canvas.clientHeight, ...Array.from(points.values(), (point) => point.y + pointSize), ...Array.from(leaves.values(), (point) => point.y + 60 + 16 * Math.ceil(summaryLength() / 19))) + 24;
     world.style.width = `${renderedLayout.maxX}px`;
     world.style.height = `${renderedLayout.maxY}px`;
     svg.setAttribute("width", String(renderedLayout.maxX));
@@ -1244,6 +1247,8 @@ function renderTree() {
   const original = root.querySelector('.story-branch-plus__toolbar [data-action="library-original"]');
   if (retry) retry.hidden = true;
   if (original) original.hidden = true;
+  const mergeToolbarButton = root.querySelector('.story-branch-plus__toolbar [data-action="merge-open"]');
+  if (mergeToolbarButton) mergeToolbarButton.hidden = true;
   if (picker) picker.hidden = true;
   try {
     requireChatReady(ctx);
@@ -1276,6 +1281,8 @@ function renderTree() {
       hiddenToggle.textContent = showHiddenRoutes ? "收起隐藏" : `已隐藏 ${hiddenCount}`;
     }
     const current = tree.branches[tree.activeBranchId];
+    const mergeButton = root.querySelector('.story-branch-plus__toolbar [data-action="merge-open"]');
+    if (mergeButton) mergeButton.hidden = !(tree.storageMode === "native" && current.parentBranchId);
     if (focusButton && current.pendingSwipe) focusButton.disabled = true;
     const branchNumbers = new Map(branches.map((branch) => [branch.id, branch.branchNumber]));
     const currentTitle = branches.find((branch) => branch.id === current.id)?.title ?? current.title;
@@ -1287,11 +1294,11 @@ function renderTree() {
     const groups = groupForkPoints(branches);
     if (focusButton && compactView) focusButton.disabled = current.pendingSwipe || groups.length === 0;
     const branchEnds = new Map(branches.map((branch) => {
-      if (tree.storageMode === "native") return [branch.id, { floor: branch.endFloor, summary: storySummary(branch.endSummary ?? "", 150) }];
+      if (tree.storageMode === "native") return [branch.id, { floor: branch.endFloor, summary: storySummary(branch.endSummary ?? "", Math.max(150, summaryLength(ctx))) }];
       const lastId = branch.messageIds.at(-1);
       const last = lastId ? tree.messages[lastId] : branch.forkSnapshot;
       const floor = branch.parentBranchId ? branch.forkIndex + 1 + branch.messageIds.length : branch.messageIds.length;
-      return [branch.id, { floor: floor || null, summary: messageExcerpt(last) }];
+      return [branch.id, { floor: floor || null, summary: messageExcerpt(last, Math.max(150, summaryLength(ctx))) }];
     }));
     const groupsByParent = new Map(branches.map((branch) => [branch.id, []]));
     for (const group of groups) groupsByParent.get(group.parentBranchId)?.push(group);
@@ -1412,6 +1419,7 @@ function renderTree() {
     }).join("");
     world.style.width = `${maxX}px`;
     world.style.height = `${maxY}px`;
+    world.style.setProperty("--sbp-ending-lines", String(Math.max(3, Math.ceil(summaryLength(ctx) / 18))));
     world.innerHTML = `<svg class="story-branch-plus__edges" width="${maxX}" height="${maxY}" aria-hidden="true"></svg>${cards}${hubs}${endings}`;
     const endingNodes = [...world.querySelectorAll(".story-branch-plus__ending")];
     for (const node of endingNodes) node.style.width = `${Math.min(280, Math.max(220, cardWidth - 10))}px`;
@@ -1789,6 +1797,7 @@ function openTree() {
   view.needsFit = true;
   renderTree();
   updateHistoryArrowsToggle();
+  updateSummaryLengthButton();
   if (opening) panel.querySelector('[data-action="close-tree"]')?.focus({ preventScroll: true });
 }
 
@@ -1800,6 +1809,20 @@ function updateViewToggle(button) {
   button.setAttribute("aria-label", label);
   button.title = label;
   button.setAttribute("aria-pressed", String(compactView));
+}
+
+const SUMMARY_LENGTHS = [40, 80, 150, 300, 600];
+function summaryLength(ctx = context()) {
+  const value = Number(ctx?.extensionSettings?.storyBranchPlusSummaryLength);
+  return SUMMARY_LENGTHS.includes(value) ? value : 40;
+}
+
+function updateSummaryLengthButton() {
+  const button = uiDocument().querySelector('#story-branch-plus [data-action="cycle-summary-length"]');
+  if (!button) return;
+  const length = summaryLength();
+  button.textContent = `${length}字`;
+  button.title = `终点卡片显示约 ${length} 字摘要；点击切换（${SUMMARY_LENGTHS.join(" / ")}）`;
 }
 
 function historyArrowsEnabled(ctx = context()) {
@@ -3130,6 +3153,16 @@ function installUi(markup) {
         updateAppearance();
         ctx.saveSettingsDebounced?.();
       }
+      if (button.dataset.action === "cycle-summary-length") {
+        const ctx = context();
+        if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
+        const next = SUMMARY_LENGTHS[(SUMMARY_LENGTHS.indexOf(summaryLength(ctx)) + 1) % SUMMARY_LENGTHS.length];
+        ctx.extensionSettings.storyBranchPlusSummaryLength = next;
+        ctx.saveSettingsDebounced?.();
+        updateSummaryLengthButton();
+        view.needsFit = true;
+        renderTree();
+      }
       if (button.dataset.action === "toggle-history-arrows") {
         const ctx = context();
         if (!ctx?.extensionSettings) throw Error("当前酒馆未提供扩展设置存储。");
@@ -3793,7 +3826,7 @@ async function ensureUi() {
       if (uiActivation !== attempt || !extensionEnabled) return false;
       const markup = await context().renderExtensionTemplateAsync(extensionFolderFromUrl(), "settings", {});
       if (uiActivation !== attempt || !extensionEnabled) return false;
-      uiSurface = createUiSurface(new URL("./style.css?v=0.2.0", import.meta.url).href);
+      uiSurface = createUiSurface(new URL("./style.css?v=0.2.1", import.meta.url).href);
       await uiSurface.ready;
       if (uiActivation !== attempt || !extensionEnabled) return false;
       installUi(markup);
