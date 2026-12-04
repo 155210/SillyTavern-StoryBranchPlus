@@ -720,7 +720,7 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   line-height: 1.42;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: var(--sbp-ending-lines, 3);
 }
 
 .story-branch-plus__fork-hub {

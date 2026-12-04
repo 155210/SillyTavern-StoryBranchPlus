@@ -1,7 +1,7 @@
-import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.0";
-import { storySummary } from "./StoryText.js?v=0.2.0";
-import { shiftMessage, proseDates } from "./DateShift.js?v=0.2.0";
-import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.0";
+import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.1";
+import { storySummary } from "./StoryText.js?v=0.2.1";
+import { shiftMessage, proseDates } from "./DateShift.js?v=0.2.1";
+import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.1";
 
 export const NATIVE_KEY = "story_branch_plus_native";
 export const MODE_KEY = "story_branch_plus_mode";

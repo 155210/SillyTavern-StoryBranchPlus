@@ -1,10 +1,10 @@
 {
   "display_name": "剧情分支树Plus（整合版）",
   "loading_order": 9998,
-  "js": "index.js?v=0.2.0",
-  "css": "style.css?v=0.2.0",
+  "js": "index.js?v=0.2.1",
+  "css": "style.css?v=0.2.1",
   "author": "Story Branch Tree contributors; Plus edition by 155210",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "剧情分支树整合版：历史楼层回复预览、摘要卡片、分支接回。可与原版剧情分支树同时安装。",
   "homePage": "https://github.com/155210/SillyTavern-StoryBranchPlus",
   "auto_update": true,

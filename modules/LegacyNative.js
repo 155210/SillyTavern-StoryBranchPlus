@@ -1,4 +1,4 @@
-import { storySummary } from "./StoryText.js?v=0.2.0";
+import { storySummary } from "./StoryText.js?v=0.2.1";
 // Old native branches reference filenames, not our story IDs. Never infer an edge from a title.
 const nameOf = value => typeof value === "string" ? value.replace(/\.jsonl$/i, "") : "";
 
