@@ -1153,9 +1153,11 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
       const branch = branchById.get(branchId);
       const leaf = leaves.get(branchId);
       if (!branch || !leaf) continue;
+      // Drawn after this route's lines, so the thicker current-path line does not run across the label.
+      let terminal = "";
       if (!branch.parentBranchId) {
         const start = routeStarts.get(branchId);
-        lanes.push(`<g class="story-branch-plus__compact-terminal"><circle cx="${start.x}" cy="${start.y}" r="26" /><text x="${start.x}" y="${start.y}">${branch.legacyParentUnavailable ? "来源缺失" : "起点"}</text></g>`);
+        terminal = `<g class="story-branch-plus__compact-terminal"><circle cx="${start.x}" cy="${start.y}" r="26" /><text x="${start.x}" y="${start.y}">${branch.legacyParentUnavailable ? "来源缺失" : "起点"}</text></g>`;
       }
       const spineNodes = laneGroups.map((group) => points.get(group.id));
       if (!branch.parentBranchId) spineNodes.unshift({ x: routeStarts.get(branchId).x - pointSize / 2, y: routeStarts.get(branchId).y - pointSize / 2 });
@@ -1179,6 +1181,7 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
           lanes.push(`<g class="story-branch-plus__compact-label-button" data-action="confirm-branch-switch" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-current="${branchId === tree.activeBranchId}" aria-label="切换到${escapeAttribute(rootLabel)}"><rect class="story-branch-plus__compact-label-bg" x="${labelX}" y="${labelY}" width="70" height="24" rx="8" /><text class="story-branch-plus__compact-label" data-text-width="52" x="${labelX + 35}" y="${labelY + 12}">${escapeHtml(rootLabel)}</text><title>点击切换到${escapeHtml(rootLabel)}</title></g>`);
         }
       }
+      if (terminal) lanes.push(terminal);
       const tail = branchEnds.get(branchId);
       const { lines: tailLinesText, height: tailHeight } = tails.get(branchId) ?? { lines: ["无摘要"], height: 70 };
       const centerX = leaf.x + pointSize / 2;

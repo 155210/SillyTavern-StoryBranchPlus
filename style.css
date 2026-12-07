@@ -1068,6 +1068,22 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   font-size: 1em;
 }
 
+/* The Plus toolbar is longer: on mid-width screens (tablets, phones held sideways)
+   it moves to its own row instead of covering the title. */
+@media (max-width: 1020px) {
+  .story-branch-plus__header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0.35em;
+  }
+
+  .story-branch-plus__toolbar {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
 @media (max-width: 720px) {
   .story-branch-plus__header {
     grid-template-columns: minmax(0, 1fr) auto;
