@@ -1,4 +1,4 @@
-import { captureMemoryState, restoreMemoryState } from "./MemoryState.js?v=0.2.1";
+import { captureMemoryState, restoreMemoryState } from "./MemoryState.js?v=0.2.2";
 
 export const TREE_METADATA_KEY = "story_branch_plus";
 export const SWIPE_MESSAGE_FIELDS_KEY = "story_branch_plus_swipe_message_fields";

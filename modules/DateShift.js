@@ -4,7 +4,7 @@
 
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 const CN_DATE = /(\d{4})年(\d{1,2})月(\d{1,2})日/gu;
-const ISO_DATE = /(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/gu;
+const ISO_DATE = /(?<!\d)(\d{4})([-/])(\d{1,2})\2(\d{1,2})(?!\d)/gu;
 const WEEKDAY = /(星期|周)([一二三四五六日天])/u;
 const HEADER = /『[^『』\n]{0,200}』/gu;
 const BLOCKS = /<(tableEdit|Plotline)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/giu;
@@ -28,18 +28,19 @@ function shiftDates(text, days) {
       const date = shifted(y, m, d, days);
       return date ? `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日` : all;
     })
-    .replace(ISO_DATE, (all, y, m, d) => {
+    .replace(ISO_DATE, (all, y, separator, m, d) => {
       const date = shifted(y, m, d, days);
       if (!date) return all;
-      const pad = value => String(value).padStart(Math.min(2, Math.max(m.length, d.length)), "0");
-      return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+      // Keep the writer's own zero padding: 2025-06-14 stays padded, 2025/6/14 stays bare.
+      const pad = (value, like) => String(value).padStart(Math.min(2, like.length), "0");
+      return `${date.getUTCFullYear()}${separator}${pad(date.getUTCMonth() + 1, m)}${separator}${pad(date.getUTCDate(), d)}`;
     });
 }
 
 /** First date inside a 『…』 header, as a UTC Date, or null. */
 export function headerDate(text) {
   for (const [header] of String(text ?? "").matchAll(HEADER)) {
-    const match = header.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/u) ?? header.match(/(\d{4})-(\d{1,2})-(\d{1,2})/u);
+    const match = header.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/u) ?? header.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/u);
     const date = match && valid(Number(match[1]), Number(match[2]), Number(match[3]));
     if (date) return date;
   }
@@ -65,6 +66,22 @@ export function shiftText(text, days) {
       return date ? next.replace(WEEKDAY, (_, prefix) => `${prefix}${WEEKDAYS[date.getUTCDay()]}`) : next;
     })
     .replace(BLOCKS, block => shiftDates(block, days));
+}
+
+/**
+ * For short standalone values such as table cells: every date in the text moves,
+ * and a weekday written next to a single date follows it.
+ */
+export function shiftPlainText(text, days) {
+  const source = String(text ?? "");
+  if (!days) return source;
+  const next = shiftDates(source, days);
+  if (next === source) return source;
+  const dates = [...next.matchAll(/(\d{4})年(\d{1,2})月(\d{1,2})日|(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)/gu)];
+  if (dates.length !== 1) return next;
+  const [, y1, m1, d1, y2, m2, d2] = dates[0];
+  const date = valid(Number(y1 ?? y2), Number(m1 ?? m2), Number(d1 ?? d2));
+  return date ? next.replace(WEEKDAY, (_, prefix) => `${prefix}${WEEKDAYS[date.getUTCDay()]}`) : next;
 }
 
 /** Dates left in prose (outside headers, tables and Plotline) that may need a manual look. */

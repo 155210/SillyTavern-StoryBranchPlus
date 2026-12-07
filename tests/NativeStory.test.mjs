@@ -694,8 +694,12 @@ test("接回 copies original floors after the branch end into a new file", async
   ctx.chatMetadata.bbi_shared_until = 1;
   const branchName = ctx.chatId;
   const branchId = storage.metadata().route.id;
+  await assert.rejects(storage.planMerge(mainId, 3), /#0–#3 这条分支里已经有了/);
+  await assert.rejects(storage.planMerge(branchId, 5), /不能接回到当前路线自己/);
+  const branchIntegrity = ctx.chatMetadata.integrity;
   const plan = await storage.planMerge(mainId, 5);
   assert.equal(plan.source.length, 6);
+  assert.equal(plan.shared, 4);
   let seen;
   const result = await storage.createMerge(plan, { days: 5, beforeWrite: (merged, options) => { seen = options; merged.metadata.v2 = "prepared"; return ["note"]; } });
   assert.equal(result.copied, 1);
@@ -703,6 +707,8 @@ test("接回 copies original floors after the branch end into a new file", async
   assert.equal(seen.mergedStart, 6);
   assert.equal(seen.branchPoint, 3);
   assert.equal(ctx.chatId, result.name);
+  assert.equal(result.name, `${branchName} - 接回5`);
+  assert.notEqual(ctx.chatMetadata.integrity, branchIntegrity);
   assert.equal(ctx.chat.length, 7);
   assert.ok(ctx.chat[6].mes.includes("『2025年6月20日-星期五』"));
   assert.ok(ctx.chat[6].mes.includes("2025-06-20"));
@@ -717,5 +723,25 @@ test("接回 copies original floors after the branch end into a new file", async
   assert.equal(files.get("main").length, 7);
   assert.equal(files.get(branchName).length, 7);
   assert.doesNotThrow(() => nativeRows(storage.view()));
-  await assert.rejects(storage.planMerge(mainId, 99), /楼层要在/);
+  await assert.rejects(storage.planMerge(mainId, 99), /接回楼号要填 #4 到 #5 之间/);
+});
+
+test("接回 refuses a stale preview and keeps the new file name unique", async t => {
+  const { ctx, storage, files } = setup(t);
+  ctx.chat.push({ mes: "原线回复", is_user: false, extra: {} }, { mes: "原线提问", is_user: true, extra: {} }, { mes: "原线后续", is_user: false, extra: {} });
+  await storage.initialize();
+  const mainId = storage.metadata().route.id;
+  await storage.createBranch(3);
+  const branchName = ctx.chatId;
+  ctx.chat.push({ mes: "分支剧情", is_user: false, extra: {} });
+  const stale = await storage.planMerge(mainId, 4);
+  ctx.chat.push({ mes: "预览后又写的一楼", is_user: true, extra: {} });
+  await assert.rejects(storage.createMerge(stale), /请重新预览/);
+  files.set(`${branchName} - 接回4`, [{ chat_metadata: {} }]);
+  const result = await storage.createMerge(await storage.planMerge(mainId, 4));
+  assert.equal(result.name, `${branchName} - 接回4 (2)`);
+  assert.equal(result.copied, 2);
+  assert.equal(ctx.chat.length, 8);
+  await assert.rejects(storage.createMerge(await storage.planMerge(mainId, 4), { beforeWrite: () => { throw Error("表格2 拒绝"); } }), /表格2 拒绝/);
+  assert.equal(files.size, 4);
 });

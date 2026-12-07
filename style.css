@@ -1217,12 +1217,14 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   min-height: 30px;
   padding: 3px 9px;
   color: inherit;
-  background: var(--SmartThemeQuoteColor, transparent) linear-gradient(rgb(255 255 255 / 6%), rgb(255 255 255 / 6%));
+  /* A quiet neutral button: the theme's accent colour is too loud under body-coloured text. */
+  background: color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 10%, transparent);
   border: 1px solid var(--SmartThemeBorderColor, #555);
   border-radius: 8px;
   cursor: pointer;
   font: inherit;
 }
+.story-branch-plus__swipes button:not(:disabled):hover { background: color-mix(in srgb, var(--SmartThemeBodyColor, #ddd) 18%, transparent); }
 .story-branch-plus__swipes button:disabled { opacity: .45; cursor: default; }
 .story-branch-plus__swipes button[aria-pressed="true"] { outline: 2px solid var(--SmartThemeQuoteColor, #e9b44c); }
 .story-branch-plus__swipes button.is-danger { border-color: #c0504d; }
@@ -1254,6 +1256,20 @@ body:not(.hideAllSwipeButtons) #chat .mes.story-branch-plus__history-swipes :is(
   box-shadow: 0 0 0 2px var(--sbp-path-color, #e9b44c), 0 0 14px rgb(233 180 76 / 35%);
 }
 .story-branch-plus__card.is-hidden-route { opacity: .5; border-style: dashed; }
+.story-branch-plus__compact-lane.is-on-path,
+.story-branch-plus__compact-route.is-on-path .story-branch-plus__compact-edge {
+  stroke: var(--sbp-path-color, #e9b44c);
+  stroke-width: 4.5;
+  stroke-opacity: 1;
+}
+.story-branch-plus__compact-tail.is-on-path rect {
+  stroke: var(--sbp-path-color, #e9b44c);
+  stroke-width: 2.4;
+}
+.story-branch-plus__compact-route.is-hidden-route,
+.story-branch-plus__compact-tail.is-hidden-route { opacity: .5; }
+.story-branch-plus__compact-route.is-hidden-route .story-branch-plus__compact-edge,
+.story-branch-plus__compact-tail.is-hidden-route rect { stroke-dasharray: 6 5; }
 .story-branch-plus__route-stats {
   margin-left: 6px;
   padding: 0 6px;
