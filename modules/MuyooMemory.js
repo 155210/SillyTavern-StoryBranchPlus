@@ -105,6 +105,7 @@ export function createMuyooMemoryCompatibility({ getContext, getApi, importModul
     if (!enabled() || instance) return;
     const api = getApi(), epoch = lifecycle;
     if (!api) return;
+    if (getPlugin().isV2) throw new Error("单聊天模式暂不支持表格2（记忆增强 v2）。请改用原生分支模式，表格2 在原生分支模式下可以正常使用。");
     if (getPlugin().VERSION !== "2.2.19") throw new Error("记忆增强插件版本不在已核对范围内，请先完成该版本的适配验证。");
     const [manager, native, step, rebuild] = await Promise.all([
       importModule(`${ROOT}/core/manager.js`), importModule(`${ROOT}/index.js`),

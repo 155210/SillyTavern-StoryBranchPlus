@@ -101,6 +101,7 @@ export function createSwipePreview({ getContext, selectSwipe, branchFromSwipe, r
   const state = { index: null, view: 0, selecting: false, selected: new Set(), listOpen: true, editing: false, confirm: null };
   let modal = null;
   let clickHandler = null;
+  let keyHandler = null;
 
   const settings = () => {
     const all = getContext()?.extensionSettings;
@@ -174,24 +175,53 @@ export function createSwipePreview({ getContext, selectSwipe, branchFromSwipe, r
       modal.setAttribute("role", "dialog");
       modal.setAttribute("aria-modal", "true");
       modal.addEventListener("click", onModalClick);
-      modal.addEventListener("keydown", event => {
-        if (event.key === "Escape") { event.stopPropagation(); state.confirm ? resolveConfirm(false) : close(); }
-        if (state.editing || event.target.matches?.("input, textarea")) return;
-        if (event.key === "ArrowLeft") go(state.view - 1);
-        if (event.key === "ArrowRight") go(state.view + 1);
-      });
       document.body.append(modal);
+      // Capture on the document: the host binds its hotkeys there, and with this
+      // window open an arrow key must not swipe (or regenerate) the last message.
+      keyHandler = onKeyDown;
+      document.addEventListener("keydown", keyHandler, true);
     }
     modal.hidden = false;
     render();
-    modal.querySelector(".story-branch-plus__swipes-card")?.focus({ preventScroll: true });
   }
 
   function close() {
     if (state.confirm) resolveConfirm(false);
+    if (keyHandler) document.removeEventListener("keydown", keyHandler, true);
+    keyHandler = null;
     modal?.remove();
     modal = null;
     state.index = null;
+    state.editing = false;
+  }
+
+  function onKeyDown(event) {
+    if (!modal) return;
+    const typing = modal.contains(event.target) && event.target.matches?.("input, textarea, select");
+    const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+    event.stopPropagation();
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (state.confirm) resolveConfirm(false);
+      else if (state.editing) { state.editing = false; render(); }
+      else close();
+      return;
+    }
+    if (!modal.contains(event.target)) {
+      // Focus slipped back to the page: keep typing and hotkeys out of the chat behind.
+      focusCard();
+    }
+    if (plain && !typing && !state.confirm && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      try { go(state.view + (event.key === "ArrowRight" ? 1 : -1)); } catch (error) { toast("warning", error.message); }
+    }
+  }
+
+  function focusCard() {
+    if (!modal) return;
+    const target = state.confirm ? modal.querySelector('[data-sp="confirm-no"]')
+      : state.editing ? modal.querySelector('[data-sp-field="text"]') : modal.querySelector(".story-branch-plus__swipes-card");
+    target?.focus({ preventScroll: true });
   }
 
   function checked() {
@@ -298,6 +328,7 @@ export function createSwipePreview({ getContext, selectSwipe, branchFromSwipe, r
       ${state.confirm ? `<div class="story-branch-plus__swipes-confirm" role="alertdialog"><p>${escapeHtml(state.confirm.text)}</p>
         <button type="button" data-sp="confirm-yes" class="is-danger">${escapeHtml(state.confirm.accept)}</button><button type="button" data-sp="confirm-no">取消</button></div>` : ""}
     </div>`;
+    focusCard();
     if (!state.editing) {
       const body = modal.querySelector("[data-sp-body]");
       const html = await bodyHtml(msg, text);
@@ -314,6 +345,8 @@ export function createSwipePreview({ getContext, selectSwipe, branchFromSwipe, r
     } catch (error) { console.warn("[StoryBranchPlus] could not redraw message", error); }
     const types = ctx.eventTypes ?? ctx.event_types ?? {};
     if (swiped && state.index === ctx.chat.length - 1 && types.MESSAGE_SWIPED) await ctx.eventSource?.emit?.(types.MESSAGE_SWIPED, state.index);
+    // The host's own arrows and "2/5" counter must follow the changed reply list.
+    try { ctx.swipe?.refresh?.(true); } catch (error) { console.warn("[StoryBranchPlus] could not refresh swipe counters", error); }
     afterChange();
     decorate();
   }

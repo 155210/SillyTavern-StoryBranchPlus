@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { shiftText, headerDate, lastHeaderDate, dayNumber, proseDates, shiftMessage } from "../modules/DateShift.js";
+import { shiftText, shiftPlainText, headerDate, lastHeaderDate, dayNumber, proseDates, shiftMessage } from "../modules/DateShift.js";
 
 const floor = `『2025年6月14日-星期六-14:30-城南商业街-晴』\n她说6月14日是纪念日。\n<tableEdit>\n<!--\ninsertRow(0, {0: "2025年6月14日", 1: "14:30"})\ninsertRow(4, {0: "事件", 1: "2025-06-14"})\n-->\n</tableEdit>\n<Plotline>\n<details><summary>摘要</summary>\n2025年6月14日，两人逛街。\n</details>\n</Plotline>`;
 
@@ -30,4 +30,21 @@ test("finds header dates and day differences", () => {
 test("shifts every swipe", () => {
   const message = shiftMessage({ mes: "『2025年6月14日-星期六』", swipes: ["『2025年6月14日-星期六』", "『2025年6月15日-星期日』"] }, 1);
   assert.deepEqual(message.swipes, ["『2025年6月15日-星期日』", "『2025年6月16日-星期一』"]);
+});
+
+test("shifts bare values such as table cells", () => {
+  assert.equal(shiftPlainText("2025年6月18日", 8), "2025年6月26日");
+  assert.equal(shiftPlainText("2025-06-30", 3), "2025-07-03");
+  assert.equal(shiftPlainText("2025/12/31", 1), "2026/01/01");
+  assert.equal(shiftPlainText("2025年6月14日 星期六 下午", 3), "2025年6月17日 星期二 下午");
+  assert.equal(shiftPlainText("2025年6月14日至2025年6月15日，周末", 1), "2025年6月15日至2025年6月16日，周末");
+  assert.equal(shiftPlainText("城南商业街", 5), "城南商业街");
+  assert.equal(shiftPlainText("2025年6月18日", 0), "2025年6月18日");
+  assert.equal(shiftPlainText(null, 2), "");
+});
+
+test("keeps dash-separated headers and slash dates working", () => {
+  assert.ok(shiftText("『2025-06-14-星期六-14:30』", 3).includes("『2025-06-17-星期二-14:30』"));
+  assert.ok(shiftText("『2025/6/14-周六』", 1).includes("『2025/6/15-周日』"));
+  assert.ok(shiftText("<tableEdit><!-- insertRow(1, {0: \"2025/06/14\"}) --></tableEdit>", 20).includes("2025/07/04"));
 });

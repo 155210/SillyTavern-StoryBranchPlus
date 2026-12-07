@@ -1,7 +1,7 @@
-import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.1";
-import { storySummary } from "./StoryText.js?v=0.2.1";
-import { shiftMessage, proseDates } from "./DateShift.js?v=0.2.1";
-import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.1";
+import { getStoryMessageId, setStoryMessageId, copyStoryMessageIdentity } from "./StoryTree.js?v=0.2.2";
+import { storySummary } from "./StoryText.js?v=0.2.2";
+import { shiftMessage, proseDates } from "./DateShift.js?v=0.2.2";
+import { legacyComponent, legacyDigest, summarizeLegacy } from "./LegacyNative.js?v=0.2.2";
 
 export const NATIVE_KEY = "story_branch_plus_native";
 export const MODE_KEY = "story_branch_plus_mode";
@@ -58,6 +58,17 @@ export function ensureNativeIdentities(messages) {
   }
 }
 
+/** How many leading floors two routes share: same message identity and same shown text. */
+export function sharedPrefixLength(a, b) {
+  let index = 0;
+  while (index < a.length && index < b.length) {
+    const id = getStoryMessageId(a[index]);
+    if (!id || id !== getStoryMessageId(b[index]) || a[index].mes !== b[index].mes) break;
+    index++;
+  }
+  return index;
+}
+
 /** Drops this plugin's message/reply identity so a copy gets fresh ids. */
 export function clearIdentity(message) {
   for (const extra of [message.extra, ...(Array.isArray(message.swipe_info) ? message.swipe_info.map(info => info?.extra) : [])]) {
@@ -66,6 +77,20 @@ export function clearIdentity(message) {
     delete extra.story_branch_plus_variant_id;
   }
   return message;
+}
+
+/**
+ * Where a route's own story begins: the first reply written after the fork, or the
+ * chosen reply itself when the route starts from another reply of the same floor.
+ */
+export function routeStart(route, messages) {
+  if (!route?.parentBranchId || route.legacyForkUnknown || !Number.isInteger(route.forkFloor) || !Array.isArray(messages)) return null;
+  const first = route.branchKind === "swipe" ? route.forkFloor - 1 : route.forkFloor;
+  if (first < 0 || first >= messages.length) return null;
+  let index = first;
+  while (index < messages.length && (messages[index]?.is_user || messages[index]?.is_system)) index++;
+  if (index >= messages.length) index = first;
+  return { startFloor: index + 1, startSummary: excerpt(messages[index]?.mes) };
 }
 
 export function nativeRows(tree) {
@@ -191,10 +216,46 @@ export class NativeStoryStorage {
       route.forkSummary = excerpt(last.mes);
       if (route.autoTitle) route.title = `回复 ${route.sourceSwipeIndex + 1}`;
     }
+    const start = routeStart(route, ctx.chat);
+    if (start) Object.assign(route, start);
+    else { delete route.startFloor; delete route.startSummary; }
     const metadata = { ...value, route };
     ctx.updateChatMetadata({ [NATIVE_KEY]: metadata });
     this.remember(metadata, ctx.chatId);
     return this.view();
+  }
+  /** Keeps a start read from a route's file in the catalog; the file itself records it the next time it is opened. */
+  noteStart(id, start) {
+    const entry = this.catalog().routes[id];
+    if (!entry || !start || (entry.route.startFloor === start.startFloor && entry.route.startSummary === start.startSummary)) return false;
+    Object.assign(entry.route, start);
+    this.changed();
+    return true;
+  }
+  /**
+   * Routes last opened before starts were recorded know only how they end.
+   * Reads each such file once and notes where its own story begins.
+   */
+  async backfillStarts() {
+    const metadata = this.metadata();
+    if (!metadata) return 0;
+    const owner = this.owner();
+    this.startsTried ??= new Set();
+    let filled = 0;
+    for (const entry of Object.values(this.catalog().routes)) {
+      const route = entry.route;
+      const first = route.branchKind === "swipe" ? route.forkFloor - 1 : route.forkFloor;
+      if (entry.storyId !== metadata.storyId || route.id === metadata.route.id || !route.parentBranchId || route.startSummary !== undefined
+        || !Number.isInteger(first) || first >= route.endFloor || this.startsTried.has(route.id)) continue;
+      this.startsTried.add(route.id);
+      let records;
+      try { records = await this.read(entry.chatName, owner); } catch (error) { console.warn("[StoryBranchPlus] could not read a route's first floors", error); continue; }
+      try { this.assertOwner(owner); } catch { return filled; }
+      const stored = records[0].chat_metadata[NATIVE_KEY]?.route;
+      if (stored?.id !== route.id) continue;
+      if (this.noteStart(route.id, routeStart(stored, records.slice(1)))) { filled++; this.startsTried.delete(route.id); }
+    }
+    return filled;
   }
   view(ctx = this.context()) {
     const metadata = this.metadata(ctx);
@@ -398,13 +459,24 @@ export class NativeStoryStorage {
     if (records[0].chat_metadata[NATIVE_KEY]?.route?.id !== targetRouteId) throw Error("路线文件身份已改变，请重建分组。");
     const source = records.slice(1);
     const sourceMetadata = records[0].chat_metadata;
-    if (!Number.isInteger(targetFloor) || targetFloor < 1 || targetFloor >= source.length) throw Error(`原线楼层要在 #1 到 #${source.length - 1} 之间。`);
-    return { metadata, target, source, sourceMetadata, targetFloor, branch: structuredClone(ctx.chat), chatName: nameOf(ctx.chatId) };
+    const branch = structuredClone(ctx.chat);
+    if (!branch.length) throw Error("当前分支还没有楼层。");
+    const shared = sharedPrefixLength(branch, source);
+    if (source.length <= shared) throw Error(`「${target.title}」没有比当前分支更靠后的楼层，没有可以接回的内容。`);
+    if (!Number.isInteger(targetFloor) || targetFloor < shared || targetFloor >= source.length) {
+      throw Error(shared > 0
+        ? `「${target.title}」的 #0–#${shared - 1} 这条分支里已经有了，接回楼号要填 #${shared} 到 #${source.length - 1} 之间。`
+        : `接回楼号要填 #0 到 #${source.length - 1} 之间。`);
+    }
+    return { metadata, target, source, sourceMetadata, targetFloor, shared, branch, chatName: nameOf(ctx.chatId) };
   }
   async createMerge(plan, { days = 0, beforeWrite } = {}) {
     const ctx = this.context();
     const owner = this.owner(ctx);
     if (nameOf(ctx.chatId) !== plan.chatName || this.metadata(ctx)?.route.id !== plan.metadata.route.id) throw Error("当前聊天已改变，请重新预览接回。");
+    if (ctx.chat.length !== plan.branch.length || getStoryMessageId(ctx.chat.at(-1)) !== getStoryMessageId(plan.branch.at(-1))) throw Error("预览之后分支又有了新楼层，请重新预览接回。");
+    this.syncCurrent();
+    const sharedUntil = markSharedImages(ctx);
     await ctx.saveChat();
     this.assertOwner(owner);
     const header = structuredClone((await this.read(plan.chatName, owner))[0]);
@@ -419,38 +491,50 @@ export class NativeStoryStorage {
     ensureNativeIdentities(messages);
     const id = uuid();
     const lastBranch = branch.at(-1);
-    const route = { id, parentBranchId: plan.metadata.route.id, title: `接回 → ${plan.target.title} #${plan.targetFloor}`, createdAt: Date.now(),
-      createdOrder: Object.values(this.catalog().routes).filter(entry => entry.storyId === plan.metadata.storyId)
+    const current = this.metadata(ctx);
+    const route = { id, parentBranchId: current.route.id, title: `接回 → ${plan.target.title} #${plan.targetFloor}`, createdAt: Date.now(),
+      createdOrder: Object.values(this.catalog().routes).filter(entry => entry.storyId === current.storyId)
         .reduce((max, entry) => Math.max(max, entry.route.createdOrder ?? 0), 0) + 1,
       branchKind: "continuation", forkFloor: branch.length, forkMessageId: getStoryMessageId(lastBranch),
       forkVariantId: lastBranch?.swipe_info?.[lastBranch.swipe_id ?? 0]?.extra?.story_branch_plus_variant_id ?? null,
       sourceMessageId: null, sourceVariantId: null, sourceSwipeIndex: null,
       forkSummary: excerpt(lastBranch?.mes), endFloor: messages.length, endSummary: excerpt(messages.at(-1)?.mes),
-      replies: { ...plan.metadata.route.replies },
+      replies: { ...current.route.replies },
       mergedFrom: { routeId: plan.target.id, routeTitle: plan.target.title, floor: plan.targetFloor, count: copies.length, days } };
-    const sharedUntil = markSharedImages(ctx);
-    header.chat_metadata = { ...header.chat_metadata, main_chat: plan.chatName,
-      [NATIVE_KEY]: { version: 1, storyId: plan.metadata.storyId, rootRouteId: plan.metadata.rootRouteId, storyTitle: plan.metadata.storyTitle, route },
+    // A new file needs its own integrity slug, like a core branch (ST #5942).
+    header.chat_metadata = { ...header.chat_metadata, main_chat: plan.chatName, integrity: uuid(),
+      [NATIVE_KEY]: { version: 1, storyId: current.storyId, rootRouteId: current.rootRouteId, storyTitle: current.storyTitle, route },
       [SHARED_IMAGES_KEY]: sharedUntil };
     delete header.chat_metadata[MODE_KEY];
     header.create_date = new Date().toISOString();
     const notes = await beforeWrite?.({ metadata: header.chat_metadata, messages }, {
-      branchPoint: Number.isInteger(plan.metadata.route.forkFloor) ? plan.metadata.route.forkFloor - 1 : null, sourceStart: plan.targetFloor,
+      branchPoint: plan.shared - 1, sourceStart: plan.targetFloor,
       sourceMessages: plan.source, sourceMetadata: plan.sourceMetadata,
       mergedStart: branch.length, count: copies.length, dateShiftDays: days, sourceChatName: plan.target.chatName, branchChatName: plan.chatName }) ?? [];
     this.assertOwner(owner);
-    const name = `${plan.chatName} - 接回${plan.targetFloor} - ${id.slice(0, 8)}`.slice(0, 180);
+    if (!validMetadata(header.chat_metadata[NATIVE_KEY]) || header.chat_metadata[NATIVE_KEY].route.id !== id) throw Error("接回数据被其他插件改坏了，已取消，没有创建新存档。");
+    const taken = new Set((await this.chatFiles(owner)).map(file => nameOf(file.file_name)));
+    this.assertOwner(owner);
+    let name = `${plan.chatName} - 接回${plan.targetFloor}`.slice(0, 150);
+    for (let serial = 2; taken.has(name); serial++) name = `${plan.chatName} - 接回${plan.targetFloor} (${serial})`.slice(0, 160);
     await this.write(name, [header, ...messages], owner);
-    // Copied floors may reference images first drawn in the original route.
     try {
-      const original = await this.read(plan.target.chatName, owner);
-      original[0].chat_metadata[SHARED_IMAGES_KEY] = Math.max(Number(original[0].chat_metadata[SHARED_IMAGES_KEY]) || 0, sharedUntil);
-      await this.write(plan.target.chatName, original, owner);
-    } catch (error) { notes.push(`原线没能写入宝绘共享标记：${error.message}`); }
-    await ctx.saveChat();
-    this.remember(header.chat_metadata[NATIVE_KEY], name);
-    await ctx.openCharacterChat(name);
-    this.syncCurrent();
+      this.assertOwner(owner);
+      // Copied floors may reference images first drawn in the original route.
+      try {
+        const original = await this.read(plan.target.chatName, owner);
+        if (!(Number(original[0].chat_metadata[SHARED_IMAGES_KEY]) >= sharedUntil)) {
+          original[0].chat_metadata[SHARED_IMAGES_KEY] = sharedUntil;
+          await this.write(plan.target.chatName, original, owner);
+        }
+      } catch (error) { notes.push(`原线没能写入宝绘共享标记（不影响接回）：${error.message}`); }
+      this.assertOwner(owner);
+      this.remember(header.chat_metadata[NATIVE_KEY], name);
+      // From here it is an ordinary existing route: the normal switch runs the memory hooks.
+      await this.switchRoute(id);
+    } catch (error) {
+      throw Error(`${error.message} 新存档「${name}」已经生成，可以从故事列表或原始记录里打开。`);
+    }
     const flagged = copies.map((message, index) => ({ floor: branch.length + index, dates: proseDates(message.mes) })).filter(item => item.dates.length);
     return { name, route, notes, flagged, copied: copies.length, mergedStart: branch.length };
   }
