@@ -79,6 +79,20 @@ export function clearIdentity(message) {
   return message;
 }
 
+/**
+ * Where a route's own story begins: the first reply written after the fork, or the
+ * chosen reply itself when the route starts from another reply of the same floor.
+ */
+export function routeStart(route, messages) {
+  if (!route?.parentBranchId || route.legacyForkUnknown || !Number.isInteger(route.forkFloor) || !Array.isArray(messages)) return null;
+  const first = route.branchKind === "swipe" ? route.forkFloor - 1 : route.forkFloor;
+  if (first < 0 || first >= messages.length) return null;
+  let index = first;
+  while (index < messages.length && (messages[index]?.is_user || messages[index]?.is_system)) index++;
+  if (index >= messages.length) index = first;
+  return { startFloor: index + 1, startSummary: excerpt(messages[index]?.mes) };
+}
+
 export function nativeRows(tree) {
   const rows = [];
   const seen = new Set();
@@ -202,10 +216,46 @@ export class NativeStoryStorage {
       route.forkSummary = excerpt(last.mes);
       if (route.autoTitle) route.title = `回复 ${route.sourceSwipeIndex + 1}`;
     }
+    const start = routeStart(route, ctx.chat);
+    if (start) Object.assign(route, start);
+    else { delete route.startFloor; delete route.startSummary; }
     const metadata = { ...value, route };
     ctx.updateChatMetadata({ [NATIVE_KEY]: metadata });
     this.remember(metadata, ctx.chatId);
     return this.view();
+  }
+  /** Keeps a start read from a route's file in the catalog; the file itself records it the next time it is opened. */
+  noteStart(id, start) {
+    const entry = this.catalog().routes[id];
+    if (!entry || !start || (entry.route.startFloor === start.startFloor && entry.route.startSummary === start.startSummary)) return false;
+    Object.assign(entry.route, start);
+    this.changed();
+    return true;
+  }
+  /**
+   * Routes last opened before starts were recorded know only how they end.
+   * Reads each such file once and notes where its own story begins.
+   */
+  async backfillStarts() {
+    const metadata = this.metadata();
+    if (!metadata) return 0;
+    const owner = this.owner();
+    this.startsTried ??= new Set();
+    let filled = 0;
+    for (const entry of Object.values(this.catalog().routes)) {
+      const route = entry.route;
+      const first = route.branchKind === "swipe" ? route.forkFloor - 1 : route.forkFloor;
+      if (entry.storyId !== metadata.storyId || route.id === metadata.route.id || !route.parentBranchId || route.startSummary !== undefined
+        || !Number.isInteger(first) || first >= route.endFloor || this.startsTried.has(route.id)) continue;
+      this.startsTried.add(route.id);
+      let records;
+      try { records = await this.read(entry.chatName, owner); } catch (error) { console.warn("[StoryBranchPlus] could not read a route's first floors", error); continue; }
+      try { this.assertOwner(owner); } catch { return filled; }
+      const stored = records[0].chat_metadata[NATIVE_KEY]?.route;
+      if (stored?.id !== route.id) continue;
+      if (this.noteStart(route.id, routeStart(stored, records.slice(1)))) { filled++; this.startsTried.delete(route.id); }
+    }
+    return filled;
   }
   view(ctx = this.context()) {
     const metadata = this.metadata(ctx);

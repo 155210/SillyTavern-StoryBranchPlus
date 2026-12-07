@@ -25,7 +25,7 @@ import {
 import { captureMemoryState } from "./modules/MemoryState.js?v=0.2.2";
 import { installMemoryEnhancementBridge } from "./modules/MemoryEnhancementBridge.js?v=0.2.2";
 import { createMuyooMemoryCompatibility, muyooSheetsAtMessages } from "./modules/MuyooMemory.js?v=0.2.2";
-import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows } from "./modules/NativeStory.js?v=0.2.2";
+import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows, routeStart } from "./modules/NativeStory.js?v=0.2.2";
 import { installRecentStories } from "./modules/RecentStories.js?v=0.2.2";
 import { createHostCompatibility } from "./modules/HostCompatibility.js?v=0.2.2";
 import { plotlineSummary, storySummary } from "./modules/StoryText.js?v=0.2.2";
@@ -1074,7 +1074,7 @@ function fitCompactText(svg, widths) {
   }
 }
 
-function renderCompactTree(root, tree, branches, groups, groupsByParent, branchEnds, { activePath = new Set(), hidden = new Set() } = {}) {
+function renderCompactTree(root, tree, branches, groups, groupsByParent, branchEnds, { activePath = new Set(), hidden = new Set(), branchStarts = new Map() } = {}) {
   const world = root.querySelector('[data-role="world"]');
   const empty = root.querySelector('[data-role="empty"]');
   const canvas = root.querySelector('[data-role="canvas"]');
@@ -1095,14 +1095,22 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
   }
   // Summary boxes grow with the chosen length; the rows below must make room for them.
   const tailLines = Math.max(2, Math.round(summaryLength() / 19));
-  const tails = new Map(branches.map((branch) => {
-    const characters = Array.from(branchEnds.get(branch.id)?.summary || "无摘要");
-    const shown = characters.length > tailLines * 19 ? [...characters.slice(0, tailLines * 19 - 1), "…"] : characters;
+  const wrapSummary = (text, maxLines) => {
+    const characters = Array.from(text || "无摘要");
+    const shown = characters.length > maxLines * 19 ? [...characters.slice(0, maxLines * 19 - 1), "…"] : characters;
     const lines = [];
     for (let start = 0; start < shown.length; start += 19) lines.push(shown.slice(start, start + 19).join(""));
     // A lone trailing character (usually the full stop) rides on the line above.
     if (lines.length > 1 && Array.from(lines.at(-1)).length === 1) lines.splice(-2, 2, lines.at(-2) + lines.at(-1));
-    return [branch.id, { lines, height: 38 + Math.max(2, lines.length) * 16 }];
+    return lines;
+  };
+  const tails = new Map(branches.map((branch) => {
+    const lines = wrapSummary(branchEnds.get(branch.id)?.summary, tailLines);
+    // A branch also shows where its own story begins, unless that floor is the end itself.
+    const start = branchStarts.get(branch.id);
+    const startLines = start && start.floor !== branchEnds.get(branch.id)?.floor ? wrapSummary(start.summary, Math.min(tailLines, 4)) : [];
+    return [branch.id, { lines, startLines, startFloor: start?.floor,
+      height: 38 + Math.max(2, lines.length) * 16 + (startLines.length ? 24 + startLines.length * 16 : 0) }];
   }));
   const tailBottom = (branchId) => 35 + (tails.get(branchId)?.height ?? 70) + 15;
   // Where the current path leaves each of its ancestor routes, so only that stretch lights up.
@@ -1183,12 +1191,16 @@ function renderCompactTree(root, tree, branches, groups, groupsByParent, branchE
       }
       if (terminal) lanes.push(terminal);
       const tail = branchEnds.get(branchId);
-      const { lines: tailLinesText, height: tailHeight } = tails.get(branchId) ?? { lines: ["无摘要"], height: 70 };
+      const { lines: tailLinesText, startLines = [], startFloor, height: tailHeight } = tails.get(branchId) ?? { lines: ["无摘要"], height: 70 };
       const centerX = leaf.x + pointSize / 2;
       const tailWidth = 220;
       const textX = centerX - tailWidth / 2 + 13;
       const ownFloors = branch.parentBranchId ? ` · 分叉后 ${routeFloorCount(tree, branch)} 楼` : "";
-      lanes.push(`<g class="story-branch-plus__compact-tail${branchId === tree.activeBranchId ? " is-on-path" : ""}${hidden.has(branchId) ? " is-hidden-route" : ""}" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="${tailHeight}" rx="11" /><text x="${textX}" y="${leaf.y + 54}"><tspan class="story-branch-plus__compact-tail-floor" data-text-width="194">${branchId === tree.activeBranchId ? "当前 · " : ""}终点 · 第 ${tail?.floor ?? "—"} 楼${ownFloors}</tspan>${tailLinesText.map((line, index) => `<tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="${index ? 16 : 18}">${escapeHtml(line)}</tspan>`).join("")}</text><title>点击查看末楼内容，触屏长按拖动</title></g>`);
+      const summaryLines = (lines) => lines.map((line, index) => `<tspan class="story-branch-plus__compact-tail-summary" data-text-width="194" x="${textX}" dy="${index ? 16 : 18}">${escapeHtml(line)}</tspan>`).join("");
+      const startBlock = startLines.length
+        ? `<tspan class="story-branch-plus__compact-tail-floor story-branch-plus__compact-tail-start" data-text-width="194">开头 · 第 ${startFloor} 楼</tspan>${summaryLines(startLines)}`
+        : "";
+      lanes.push(`<g class="story-branch-plus__compact-tail${branchId === tree.activeBranchId ? " is-on-path" : ""}${hidden.has(branchId) ? " is-hidden-route" : ""}" data-action="show-end" data-branch-id="${escapeAttribute(branchId)}" role="button" tabindex="0" aria-label="查看这条路线的开头和第 ${tail?.floor ?? "—"} 楼终点内容"><circle cx="${centerX}" cy="${leaf.y + pointSize / 2}" r="5" /><rect x="${centerX - tailWidth / 2}" y="${leaf.y + 35}" width="${tailWidth}" height="${tailHeight}" rx="11" /><text x="${textX}" y="${leaf.y + 54}">${startBlock}<tspan class="story-branch-plus__compact-tail-floor" data-text-width="194"${startBlock ? ` x="${textX}" dy="24"` : ""}>${branchId === tree.activeBranchId ? "当前 · " : ""}终点 · 第 ${tail?.floor ?? "—"} 楼${ownFloors}</tspan>${summaryLines(tailLinesText)}</text><title>点击查看这条路线的开头和末楼内容，触屏长按拖动</title></g>`);
     }
     return lanes.join("");
   };
@@ -1338,11 +1350,24 @@ function renderTree() {
       const floor = branch.parentBranchId ? branch.forkIndex + 1 + branch.messageIds.length : branch.messageIds.length;
       return [branch.id, { floor: floor || null, summary: messageExcerpt(last, Math.max(150, summaryLength(ctx))) }];
     }));
+    // Where each branch's own story begins: its first reply after the fork.
+    const branchStarts = new Map(branches.map((branch) => {
+      if (!branch.parentBranchId) return [branch.id, null];
+      const limit = Math.max(150, summaryLength(ctx));
+      if (tree.storageMode === "native") {
+        return [branch.id, typeof branch.startSummary === "string" && Number.isInteger(branch.startFloor)
+          ? { floor: branch.startFloor, summary: storySummary(branch.startSummary, limit) } : null];
+      }
+      const own = branch.messageIds.map((id) => tree.messages[id]);
+      let index = own.findIndex((message) => message && !message.is_user && !message.is_system);
+      if (index < 0) index = own.length ? 0 : -1;
+      return [branch.id, index < 0 || !Number.isInteger(branch.forkIndex) ? null : { floor: branch.forkIndex + 2 + index, summary: messageExcerpt(own[index], limit) }];
+    }));
     const groupsByParent = new Map(branches.map((branch) => [branch.id, []]));
     for (const group of groups) groupsByParent.get(group.parentBranchId)?.push(group);
     if (compactView) {
       root.classList.add("is-compact");
-      renderCompactTree(root, tree, branches, groups, groupsByParent, branchEnds, { activePath, hidden });
+      renderCompactTree(root, tree, branches, groups, groupsByParent, branchEnds, { activePath, hidden, branchStarts });
       return;
     }
     root.classList.remove("is-compact");
@@ -1413,12 +1438,15 @@ function renderTree() {
           || (branch.legacyForkUnknown ? "分叉位置未知" : `第 ${branch.displayForkIndex + 1} 楼${branch.kind === "swipe" ? "回复选择" : "分叉点"}`)
         : branch.legacyParentUnavailable ? `来源未找到：${branch.legacyParentName}` : "剧情起点";
       const nextFloor = branch.parentBranchId && !branch.legacyForkUnknown && Number.isInteger(branch.forkIndex) ? branch.forkIndex + 2 : null;
+      const branchStart = branchStarts.get(branch.id);
       const summaryLabel = nextFloor === null ? branch.legacyParentUnavailable ? "现存路线" : branch.legacyForkUnknown ? "旧分支 · 位置未知" : "主线" : branch.kind === "swipe"
         ? `第 ${nextFloor} 楼 · ${branch.sourceVariantPresent ? "回复" : "原回复"} ${Number.isInteger(branch.replyIndex) ? branch.replyIndex + 1 : "另一版"}`
-        : `第 ${nextFloor} 楼 · 分支摘要`;
+        : branch.summary?.trim() ? `第 ${nextFloor} 楼 · 分支摘要`
+          : branchStart ? `第 ${branchStart.floor} 楼 · 分支开头`
+            : tree.storageMode === "native" && branch.endFloor > branch.forkFloor ? `第 ${branch.endFloor} 楼 · 分支末楼` : `第 ${nextFloor} 楼 · 分支摘要`;
       const nextMessage = branch.messageIds.length ? tree.messages[branch.messageIds[0]] : null;
       const summaryText = branch.parentBranchId
-        ? branch.summary?.trim() || (tree.storageMode === "native" ? storySummary(branch.endSummary ?? "", 150) : messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
+        ? branch.summary?.trim() || (tree.storageMode === "native" ? storySummary(branchStart?.summary ?? branch.endSummary ?? "", 150) : branchStart?.summary || messageExcerpt(nextMessage)) || (branch.messageIds.length ? "无摘要" : "该楼层还未出现 · 无摘要")
         : branch.legacyParentUnavailable ? storySummary(branch.endSummary ?? "", 150) || "现存路线" : "主线";
       const floors = routeFloorCount(tree, branch);
       return `<article class="story-branch-plus__card${narrow ? " is-narrow" : ""}${activePath.has(branch.id) ? " is-on-path" : ""}${hidden.has(branch.id) ? " is-hidden-route" : ""}${branch.mergedFrom ? " is-merge" : ""}" data-branch-id="${escapeAttribute(branch.id)}" data-kind="${branch.kind}" style="left:${position.x}px;top:${position.y}px;width:${position.width}px" aria-current="${active}">
@@ -1848,6 +1876,7 @@ function openTree() {
   uiSurface?.sync();
   view.needsFit = true;
   renderTree();
+  fillRouteStarts();
   updateHistoryArrowsToggle();
   updateSummaryLengthButton();
   if (opening) panel.querySelector('[data-action="close-tree"]')?.focus({ preventScroll: true });
@@ -1900,6 +1929,20 @@ function updateAppearance() {
   if (button) {
     button.setAttribute("aria-pressed", String(solid));
     button.title = `外观：${solid ? "实心背景" : "跟随酒馆"}；点击切换为${solid ? "跟随酒馆" : "实心背景"}`;
+  }
+}
+
+let fillingRouteStarts = false;
+/** Older branches know only their last floor; look up each one's first floor once and redraw. */
+async function fillRouteStarts() {
+  if (fillingRouteStarts || storyMode(context()) !== "native" || currentChatIssue()) return;
+  fillingRouteStarts = true;
+  try {
+    if (await nativeStorage.backfillStarts() && !uiDocument().getElementById("story-branch-plus")?.hidden && !state.busy) renderTree();
+  } catch (error) {
+    console.warn("[StoryBranchPlus] could not look up where branches begin", error);
+  } finally {
+    fillingRouteStarts = false;
   }
 }
 
@@ -2122,13 +2165,32 @@ async function showEndDetail(branchId) {
   const last = route.at(-1);
   const summary = plotlineSummary(typeof last === "string" ? last : last?.mes);
   const body = messageContent(last);
-  detail.querySelector('[data-role="floor-content"]').textContent = summary
-    ? `【摘要】\n${summary}\n\n【正文】\n${body || "（无正文）"}` : body || "该楼层还没有内容。";
+  const ending = summary ? `【摘要】\n${summary}\n\n【正文】\n${body || "（无正文）"}` : body || "该楼层还没有内容。";
+  detail.querySelector('[data-role="floor-content"]').textContent = branchOpening(tree, branch, route, branchId) + ending;
   const actions = detail.querySelector('[data-role="reply-actions"]');
   if (actions && tree.storageMode === "native" && branchId === tree.activeBranchId && branch.parentBranchId) {
     actions.innerHTML = '<button data-action="merge-open" title="把原来某条路线某楼之后的剧情复制接到这条分支末尾，生成一个新存档">接回原线…</button>';
   }
   openFloorDetail(detail);
+}
+
+/** Text for the top of a route's detail: the floor where its own story starts, and what was written there. */
+function branchOpening(tree, branch, route, branchId) {
+  if (!branch.parentBranchId) return "";
+  const first = tree.storageMode === "native"
+    ? (Number.isInteger(branch.forkFloor) && !branch.legacyForkUnknown ? branch.forkFloor - (branch.branchKind === "swipe" ? 1 : 0) : -1)
+    : route.length - (branch.messageIds?.length ?? 0);
+  if (first < 0 || first >= route.length) return "";
+  if (tree.storageMode === "native") nativeStorage.noteStart(branchId, routeStart(branch, route));
+  let reply = first;
+  while (reply < route.length && (route[reply]?.is_user || route[reply]?.is_system)) reply++;
+  // A branch whose only own floor is its last one: the ending below already shows it.
+  if (reply === first && first === route.length - 1) return "";
+  // The tree counts floors from 1; the chat shows # numbers from 0. Name both, since 接回 asks for the # number.
+  const lines = [`【这条分支从第 ${first + 1} 楼（酒馆里的 #${first}）开始和原来不一样】`];
+  if (reply > first) lines.push(`你在第 ${first + 1} 楼（#${first}）写的：${messageExcerpt(route[first], 300) || "（空）"}`);
+  if (reply < route.length) lines.push(`第 ${reply + 1} 楼（#${reply}）的回复：${messageExcerpt(route[reply], 600) || "（无摘要）"}`);
+  return `${lines.join("\n")}\n\n【终点 · 第 ${route.length} 楼】\n`;
 }
 
 let mergePlan = null;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows, ensureNativeIdentities } from "../modules/NativeStory.js";
+import { NativeStoryStorage, NATIVE_KEY, MODE_KEY, storyMode, nativeRows, ensureNativeIdentities, routeStart } from "../modules/NativeStory.js";
 import { getStoryMessageId } from "../modules/StoryTree.js";
 import { legacyDigest } from "../modules/LegacyNative.js";
 
@@ -744,4 +744,50 @@ test("接回 refuses a stale preview and keeps the new file name unique", async 
   assert.equal(ctx.chat.length, 8);
   await assert.rejects(storage.createMerge(await storage.planMerge(mainId, 4), { beforeWrite: () => { throw Error("表格2 拒绝"); } }), /表格2 拒绝/);
   assert.equal(files.size, 4);
+});
+
+test("a branch records where its own story begins, and older branches are looked up once", async t => {
+  const { ctx, storage, files, calls } = setup(t);
+  await storage.initialize();
+  assert.equal(routeStart(storage.metadata().route, ctx.chat), null, "the main line has no fork to start from");
+  await storage.createBranch(1);
+  const branchName = ctx.chatId;
+  const branchId = storage.metadata().route.id;
+  storage.syncCurrent();
+  assert.equal(storage.metadata().route.startSummary, undefined, "nothing written on the branch yet");
+  ctx.chat.push({ mes: "改成去电影院", is_user: true, extra: {} },
+    { mes: "正文<Plotline><details><summary>摘要</summary>两人改去了电影院。</details></Plotline>", is_user: false, extra: {} },
+    { mes: "继续", is_user: true, extra: {} }, { mes: "散场后下起了雨。", is_user: false, extra: {} });
+  storage.syncCurrent();
+  const route = storage.metadata().route;
+  assert.deepEqual([route.startFloor, route.startSummary, route.endFloor, route.endSummary], [4, "两人改去了电影院。", 6, "散场后下起了雨。"]);
+  await ctx.saveChat();
+
+  // A branch saved by an older version: neither its file nor the catalog knows the start.
+  await storage.switchRoute(storage.metadata().rootRouteId);
+  const records = files.get(branchName);
+  delete records[0].chat_metadata[NATIVE_KEY].route.startFloor;
+  delete records[0].chat_metadata[NATIVE_KEY].route.startSummary;
+  const entry = storage.catalog().routes[branchId];
+  delete entry.route.startFloor; delete entry.route.startSummary;
+  storage.changed();
+  assert.equal(storage.view().branches[branchId].startSummary, undefined);
+  calls.length = 0;
+  assert.equal(await storage.backfillStarts(), 1);
+  assert.deepEqual([storage.view().branches[branchId].startFloor, storage.view().branches[branchId].startSummary], [4, "两人改去了电影院。"]);
+  assert.deepEqual(calls.map(call => [call.path, call.body.file_name]), [["/api/chats/get", branchName]]);
+  assert.equal(files.get(branchName)[0].chat_metadata[NATIVE_KEY].route.startSummary, undefined, "another route's file is only read");
+  calls.length = 0;
+  assert.equal(await storage.backfillStarts(), 0);
+  assert.equal(calls.length, 0, "known starts are not read again");
+});
+
+test("a reply branch starts at the chosen reply itself", async t => {
+  const { ctx, storage } = setup(t);
+  await storage.initialize();
+  await storage.createBranch(1, 1);
+  storage.syncCurrent();
+  const route = storage.metadata().route;
+  assert.equal(route.branchKind, "swipe");
+  assert.deepEqual([route.startFloor, route.startSummary], [2, "回复 B"]);
 });
